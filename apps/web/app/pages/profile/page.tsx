@@ -1,15 +1,17 @@
 "use client";
 
-import { BarChart3, Ruler, Scale, UserRound } from "lucide-react";
+import { BarChart3, Pencil, Ruler, Scale, UserRound } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import ReportTabs from "@/app/components/ReportTabs";
+import RecordsTable from "@/app/components/RecordsTable";
 import Pagination from "@/app/components/Pagination";
 import AccountSettings from "@/app/components/AccountSettings";
+import FitnessPhases from "@/app/components/FitnessPhases";
 import {
   BodyWeightLog,
   emptyProfile,
   formatDate,
-  MiniStat,
   Modal,
   toDateKey,
   useLocalState,
@@ -35,7 +37,9 @@ function formatNumber(value?: number | null, unit = "") {
 export default function ProfilePage() {
   const router = useRouter();
   const [profile, setProfile] = useLocalState("mxrvs-web-profile", emptyProfile);
-  const [weightModalOpen, setWeightModalOpen] = useState(false);
+  const [weightEditor, setWeightEditor] = useState<{ date: string; log?: BodyWeightLog; existing?: BodyWeightLog } | null>(null);
+  const [savingWeight, setSavingWeight] = useState(false);
+  const weightOperation = useRef(false);
   const [heightModalOpen, setHeightModalOpen] = useState(false);
   const [syncState, setSyncState] = useState<SyncState>("local");
   const [weightPage, setWeightPage] = useState(1);
@@ -92,13 +96,18 @@ export default function ProfilePage() {
     safeWeightPage * PAGE_SIZE,
   );
 
+  const previouslyLogged = weightEditor && !weightEditor.log
+    ? weightEditor.existing ?? profile.weightLogs.find((log) => log.date === weightEditor.date)
+    : undefined;
+
   async function logWeight(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!weightEditor || previouslyLogged || weightOperation.current) return;
     const form = new FormData(event.currentTarget);
     const weight = Number(form.get("weight_kg"));
     const bodyFatValue = String(form.get("body_fat_percent") || "").trim();
     const bodyFat = bodyFatValue ? Number(bodyFatValue) : null;
-    const date = String(form.get("date") || toDateKey());
+    const { date, log } = weightEditor;
 
     if (!Number.isFinite(weight) || weight <= 0) {
       await appAlert("Invalid Weight", "Please enter a valid body weight.", "warning");
@@ -119,27 +128,29 @@ export default function ProfilePage() {
       weight_kg: weight,
       body_fat_percent: bodyFat,
     };
-    const savedLog = await saveWebWeightLog(draftLog);
-    if (!savedLog) {
-      await appAlert(
-        "Save Failed",
-        "Could not save your weight log. Please try again.",
-        "error",
-      );
-      return;
+    weightOperation.current = true;
+    setSavingWeight(true);
+    try {
+      const result = await saveWebWeightLog(draftLog, log?.id);
+      if (result?.existing) {
+        setWeightEditor({ date, existing: result.existing });
+        return;
+      }
+      if (!result?.saved) throw new Error("Weight save failed");
+      const nextLog = result.saved;
+      setProfile((current) => ({
+        ...current,
+        weightLogs: [nextLog, ...current.weightLogs.filter((row) => row.id !== nextLog.id)]
+          .sort((a, b) => b.date.localeCompare(a.date) || b.logged_at.localeCompare(a.logged_at)),
+      }));
+      setWeightEditor(null);
+      await appToast(log ? "Weight updated" : "Weight logged");
+    } catch {
+      await appAlert("Save Failed", "Could not save your weight log. Please try again.", "error");
+    } finally {
+      weightOperation.current = false;
+      setSavingWeight(false);
     }
-
-    const nextLog: BodyWeightLog = {
-      id: savedLog.id,
-      ...draftLog,
-    };
-
-    setProfile((current) => ({
-      ...current,
-      weightLogs: [nextLog, ...current.weightLogs].sort((a, b) => b.date.localeCompare(a.date)),
-    }));
-    setWeightModalOpen(false);
-    await appToast("Weight logged");
   }
 
   async function updateHeight(event: FormEvent<HTMLFormElement>) {
@@ -197,22 +208,10 @@ export default function ProfilePage() {
         </div>
       </header>
 
-      <section className="grid two-col">
+      <ReportTabs reports={(
         <div className="stack">
-          <div className="card stack">
-            <div className="row between responsive">
-              <div>
-                <h2>Supabase Session</h2>
-                <p className="muted">{syncState === "supabase" ? "Signed in and syncing with the mobile database." : "Sign in with the same account used on mobile."}</p>
-              </div>
-              {syncState === "supabase" ? (
-                <button className="button" onClick={signOut} type="button">Sign Out</button>
-              ) : null}
-            </div>
-          </div>
-
           {syncState === "supabase" && (
-            <AccountSettings email={profile.email} onEmailChanged={(email) => setProfile((current) => ({ ...current, email }))} />
+            <FitnessPhases weight={latestLog?.weight_kg} height={profile.height_cm} />
           )}
 
           <div className="card stack">
@@ -240,11 +239,11 @@ export default function ProfilePage() {
               </div>
             </div>
             <div className="row responsive">
-              <button className="button primary" onClick={() => setWeightModalOpen(true)} type="button">
+              <button className="button primary" onClick={() => setWeightEditor({ date: toDateKey() })} type="button">
                 <Scale size={17} aria-hidden="true" />
                 Log Weight
               </button>
-              <button className="button" onClick={() => setHeightModalOpen(true)} type="button">
+              <button className="button update" onClick={() => setHeightModalOpen(true)} type="button">
                 <Ruler size={17} aria-hidden="true" />
                 Edit Height
               </button>
@@ -257,56 +256,86 @@ export default function ProfilePage() {
               <WeightChart logs={profile.weightLogs} />
             </div>
           </div>
-        </div>
 
-        <div className="stack log-panel">
-          <div className="row between">
-            <h2>Weight History</h2>
-            <strong className="muted">{profile.weightLogs.length}</strong>
+          <div className="card stack">
+            <div className="row between responsive">
+              <div>
+                <h2>Supabase Session</h2>
+                <p className="muted">{syncState === "supabase" ? "Signed in and syncing with the mobile database." : "Sign in with the same account used on mobile."}</p>
+              </div>
+              {syncState === "supabase" ? (
+                <button className="button" onClick={signOut} type="button">Sign Out</button>
+              ) : null}
+            </div>
           </div>
-          <div className="stack log-scroll">
-            {paginatedWeightLogs.map((log) => (
-              <article className="list-item stack" key={log.id}>
-                <div className="row between">
-                  <div>
-                    <h3>{formatDate(log.date)}</h3>
-                    <p className="muted">Body measurement</p>
-                  </div>
-                </div>
-                <div className="row wrap">
-                  <MiniStat label="Weight" value={`${log.weight_kg} kg`} />
-                  <MiniStat label="Body Fat" value={log.body_fat_percent == null ? "--" : `${log.body_fat_percent}%`} />
-                </div>
-              </article>
-            ))}
-          </div>
-          <Pagination
-            page={safeWeightPage}
-            totalPages={weightTotalPages}
-            onPageChange={setWeightPage}
-          />
-        </div>
-      </section>
 
-      {weightModalOpen ? (
-        <Modal title="Log Weight" onClose={() => setWeightModalOpen(false)}>
-          <form className="stack" onSubmit={logWeight}>
+          {syncState === "supabase" && (
+            <AccountSettings email={profile.email} onEmailChanged={(email) => setProfile((current) => ({ ...current, email }))} />
+          )}
+        </div>
+      )} records={(
+        <section className="card stack">
+          <div className="row between wrap"><h2>Weight history</h2><strong className="muted">{profile.weightLogs.length} logs</strong></div>
+          {profile.weightLogs.length === 0 ? <p className="muted">No weight logs yet.</p> : (
+            <RecordsTable label="Weight history" columns={["Date", "Weight", "Body fat", "Actions"]}>
+              {paginatedWeightLogs.map((log) => (
+                <tr key={log.id}>
+                  <th scope="row">{formatDate(log.date)}</th>
+                  <td>{log.weight_kg} kg</td>
+                  <td>{log.body_fat_percent == null ? "Unavailable" : `${log.body_fat_percent}%`}</td>
+                  <td>
+                    <button
+                      className="button update"
+                      type="button"
+                      aria-label={`Update weight for ${formatDate(log.date)}`}
+                      title="Update weight"
+                      onClick={() => setWeightEditor({ date: log.date, log })}
+                    >
+                      <Pencil size={18} aria-hidden="true" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </RecordsTable>
+          )}
+          <Pagination page={safeWeightPage} totalPages={weightTotalPages} onPageChange={setWeightPage} />
+        </section>
+      )} />
+
+      {weightEditor && (
+        <Modal title={weightEditor.log ? "Update Weight" : "Log Weight"} onClose={() => { if (!weightOperation.current) setWeightEditor(null); }}>
+          <form className="stack" key={weightEditor.log?.id ?? weightEditor.date} onSubmit={logWeight}>
             <div className="field">
-              <label htmlFor="date">Date</label>
-              <input className="input" defaultValue={toDateKey()} id="date" name="date" required type="date" />
+              <label htmlFor="weight-date">Date</label>
+              <input className="input" value={weightEditor.date} id="weight-date" required type="date"
+                readOnly={Boolean(weightEditor.log)} disabled={savingWeight} onChange={(event) => setWeightEditor({ date: event.target.value })} />
             </div>
-            <div className="field">
-              <label htmlFor="weight_kg">Weight kg</label>
-              <input className="input" defaultValue={latestLog?.weight_kg || ""} id="weight_kg" min="1" name="weight_kg" required step="0.1" type="number" />
-            </div>
-            <div className="field">
-              <label htmlFor="body_fat_percent">Body fat %</label>
-              <input className="input" defaultValue={latestLog?.body_fat_percent || ""} id="body_fat_percent" min="0" max="100" name="body_fat_percent" step="0.1" type="number" />
-            </div>
-            <button className="button primary" type="submit">Save Weight</button>
+            {previouslyLogged ? (
+              <>
+                <p role="status">Weight is already logged for this date.</p>
+                <button className="button update" type="button"
+                  onClick={() => setWeightEditor({ date: previouslyLogged.date, log: previouslyLogged })}>Update existing log</button>
+              </>
+            ) : (
+              <>
+                <div className="field">
+                  <label htmlFor="weight_kg">Weight kg</label>
+                  <input className="input" defaultValue={weightEditor.log?.weight_kg ?? latestLog?.weight_kg ?? ""} id="weight_kg"
+                    min="1" name="weight_kg" required step="0.01" type="number" disabled={savingWeight} />
+                </div>
+                <div className="field">
+                  <label htmlFor="body_fat_percent">Body fat %</label>
+                  <input className="input" defaultValue={weightEditor.log ? weightEditor.log.body_fat_percent ?? "" : latestLog?.body_fat_percent ?? ""}
+                    id="body_fat_percent" min="0" max="100" name="body_fat_percent" step="0.01" type="number" disabled={savingWeight} />
+                </div>
+                <button className={weightEditor.log ? "button update" : "button primary"} type="submit" disabled={savingWeight || !weightEditor.date}>
+                  {savingWeight ? "Saving?" : weightEditor.log ? "Save update" : "Save weight"}
+                </button>
+              </>
+            )}
           </form>
         </Modal>
-      ) : null}
+      )}
 
       {heightModalOpen ? (
         <Modal title="Edit Height" onClose={() => setHeightModalOpen(false)}>
@@ -315,7 +344,7 @@ export default function ProfilePage() {
               <label htmlFor="height_cm">Height cm</label>
               <input className="input" defaultValue={profile.height_cm || ""} id="height_cm" min="1" name="height_cm" required step="0.1" type="number" />
             </div>
-            <button className="button primary" type="submit">Save Height</button>
+            <button className="button update" type="submit">Save Height</button>
           </form>
         </Modal>
       ) : null}

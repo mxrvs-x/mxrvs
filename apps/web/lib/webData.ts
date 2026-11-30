@@ -464,7 +464,8 @@ export async function loadWebProfile(fallback: ProfileState) {
       .select("id, date, logged_at, weight_kg, body_fat_percent")
       .eq("user_id", user.id)
       .order("logged_at", { ascending: false })
-      .order("created_at", { ascending: false }),
+      .order("created_at", { ascending: false, nullsFirst: false })
+      .order("id", { ascending: false }),
   ]);
 
   return {
@@ -482,24 +483,31 @@ export async function loadWebProfile(fallback: ProfileState) {
   } satisfies ProfileState;
 }
 
-export async function saveWebWeightLog(log: Omit<BodyWeightLog, "id">) {
+export async function saveWebWeightLog(log: Omit<BodyWeightLog, "id">, id?: string) {
   const user = await getWebUser();
   if (!user) return null;
 
-  const { data, error } = await supabase
-    .from("body_weight_logs")
-    .insert({
-      user_id: user.id,
-      date: log.date,
-      logged_at: log.logged_at,
-      weight_kg: log.weight_kg,
-      body_fat_percent: log.body_fat_percent,
-    })
-    .select("id, date, logged_at, weight_kg, body_fat_percent")
-    .single();
+  const columns = "id, date, logged_at, weight_kg, body_fat_percent";
+  const values = { weight_kg: log.weight_kg, body_fat_percent: log.body_fat_percent };
+  const table = supabase.from("body_weight_logs");
+  const findExisting = () => table.select(columns).eq("user_id", user.id).eq("date", log.date)
+    .order("logged_at", { ascending: false }).order("created_at", { ascending: false, nullsFirst: false })
+    .order("id", { ascending: false }).limit(1).maybeSingle();
+  if (!id) {
+    const existing = await findExisting();
+    if (existing.error) return null;
+    if (existing.data) return { existing: existing.data as BodyWeightLog };
+  }
+  const query = id ? table.update(values).eq("user_id", user.id).eq("id", id)
+    : table.insert({ ...log, user_id: user.id });
+  const { data, error } = await query.select(columns).single();
 
+  if (!id && error?.code === "23505") {
+    const { data: existing } = await findExisting();
+    if (existing) return { existing: existing as BodyWeightLog };
+  }
   if (error || !data) return null;
-  return data as BodyWeightLog;
+  return { saved: data as BodyWeightLog };
 }
 
 export async function saveWebHeight(heightCm: number) {

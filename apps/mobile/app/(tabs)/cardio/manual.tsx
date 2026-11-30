@@ -1,3 +1,4 @@
+import DateTimeField from "@/components/DateTimeField";
 import { KeyboardFormInput as TextInput, KeyboardFormScrollView } from "@/components/KeyboardForm";
 import ThemedAlert from "@/components/ThemedAlert";
 import { toLocalDateKey } from "@/lib/dates";
@@ -226,15 +227,9 @@ export default function ManualCardioScreen() {
             })}
           </View>
 
-          <FieldLabel label="Date (YYYY-MM-DD)" color={theme.colors.text} />
-          <TextInput
-            value={sessionDate}
-            onChangeText={setSessionDate}
-            autoCapitalize="none"
-            placeholder="2026-11-24"
-            placeholderTextColor={theme.colors.textFaint}
-            style={inputStyle}
-          />
+          <View style={{ marginTop: 12 }}>
+            <DateTimeField label="Date" value={sessionDate} onChange={setSessionDate} maximumDate={toLocalDateKey()} disabled={saving} />
+          </View>
 
           <View style={{ flexDirection: "row", gap: 12 }}>
             <View style={{ flex: 1 }}>

@@ -1,6 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { ExerciseCoverageChart } from "@/app/components/LogReportChart";
+import Pagination from "@/app/components/Pagination";
+import RecordsTable from "@/app/components/RecordsTable";
+import ReportTabs from "@/app/components/ReportTabs";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { History, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import {
@@ -32,11 +36,13 @@ const emptyExerciseForm: ExerciseForm = {
   muscle_group: "chest",
   is_compound: false,
 };
+const PAGE_SIZE = 8;
 
 export default function WorkoutSetupPage() {
   const [syncState, setSyncState] = useState<SyncState>("local");
   const [exercises, setExercises] = useState<Exercise[]>(emptyExercises);
   const [filter, setFilter] = useState<"all" | MuscleGroup>("all");
+  const [page, setPage] = useState(1);
   const [exerciseForm, setExerciseForm] = useState<ExerciseForm | null>(null);
 
   useEffect(() => {
@@ -61,26 +67,16 @@ export default function WorkoutSetupPage() {
     };
   }, []);
 
-  const groupedExercises = useMemo(() => {
-    const visible =
-      filter === "all"
-        ? exercises
-        : exercises.filter((exercise) => exercise.muscle_group === filter);
-
-    return MUSCLE_GROUPS.map(
-      (group) =>
-        [
-          group,
-          visible
-            .filter((exercise) => exercise.muscle_group === group)
-            .sort(
-              (a, b) =>
-                Number(b.is_compound) - Number(a.is_compound) ||
-                a.name.localeCompare(b.name),
-            ),
-        ] as const,
-    ).filter(([, groupExercises]) => groupExercises.length > 0);
-  }, [exercises, filter]);
+  const visibleExercises = useMemo(() => exercises.filter((exercise) => filter === "all" || exercise.muscle_group === filter)
+    .sort((a, b) => MUSCLE_GROUPS.indexOf(a.muscle_group) - MUSCLE_GROUPS.indexOf(b.muscle_group)
+      || Number(b.is_compound) - Number(a.is_compound) || a.name.localeCompare(b.name)), [exercises, filter]);
+  const totalPages = Math.max(1, Math.ceil(visibleExercises.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageExercises = visibleExercises.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const groups = MUSCLE_GROUPS.map((group) => ({
+    label: formatMuscleGroup(group),
+    count: exercises.filter((exercise) => exercise.muscle_group === group).length,
+  }));
 
   async function saveExercise(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -125,6 +121,7 @@ export default function WorkoutSetupPage() {
       title: "Delete Exercise?",
       text: `${exercise.name} will be removed from your exercise library.`,
       confirmButtonText: "Delete",
+      destructive: true,
     });
 
     if (!confirmed) return;
@@ -171,83 +168,54 @@ export default function WorkoutSetupPage() {
             <Play size={18} aria-hidden="true" />
             Start
           </Link>
+          <button className="button" onClick={() => setExerciseForm(emptyExerciseForm)} type="button">
+            <Plus size={18} aria-hidden="true" /> Add exercise
+          </button>
         </div>
       </header>
 
-      <section className="stack">
-        <div className="card row between responsive">
-          <div>
-            <p className="muted">Exercise Library by Muscle Group</p>
-            <h2>{exercises.length} exercises</h2>
+      <ReportTabs reports={(
+        <section className="card stack">
+          <div className="row between wrap"><h2>Exercises by target muscle</h2><strong className="muted">{exercises.length} exercises</strong></div>
+          {exercises.length ? <ExerciseCoverageChart groups={groups} /> : <p className="muted">Add exercises to see your library breakdown.</p>}
+        </section>
+      )} recordsLabel="Exercises" records={(
+        <section className="card stack">
+          <div className="row between wrap">
+            <h2>Exercise library <span className="muted record-count">({visibleExercises.length})</span></h2>
+            <div className="row wrap">
+              <label htmlFor="exercise-filter">Target muscle</label>
+              <select id="exercise-filter" className="select" value={filter} onChange={(event) => {
+                setFilter(event.target.value as typeof filter);
+                setPage(1);
+              }}>
+                <option value="all">All muscles</option>
+                {MUSCLE_GROUPS.map((group) => <option key={group} value={group}>{formatMuscleGroup(group)}</option>)}
+              </select>
+            </div>
           </div>
-          <button
-            className="button primary"
-            onClick={() => setExerciseForm(emptyExerciseForm)}
-            type="button"
-          >
-            <Plus size={18} aria-hidden="true" />
-            Add Exercise
-          </button>
-        </div>
-
-        <div className="chips">
-          {(["all", ...MUSCLE_GROUPS] as const).map((item) => (
-            <button
-              className={filter === item ? "chip active" : "chip"}
-              key={item}
-              onClick={() => setFilter(item)}
-              type="button"
-            >
-              {item === "all" ? "All" : formatMuscleGroup(item)}
-            </button>
-          ))}
-        </div>
-
-        {groupedExercises.length === 0 ? (
-          <div className="card">
-            <p className="muted">No exercises yet.</p>
-          </div>
-        ) : null}
-
-        {groupedExercises.map(([group, groupExercises]) => (
-          <div className="stack" key={group}>
-            <h2>
-              {formatMuscleGroup(group)} ({groupExercises.length})
-            </h2>
-            {groupExercises.map((exercise) => (
-              <div
-                className="list-item row between responsive"
-                key={exercise.id}
-              >
-                <div>
-                  <strong>{exercise.name}</strong>
-                  <p className="muted">
-                    {exercise.is_compound ? "Compound" : "Isolation"}
-                  </p>
-                </div>
-                <div className="row exercise-actions">
-                  <button
-                    className="icon-button"
-                    onClick={() => setExerciseForm(exercise)}
-                    title="Edit exercise"
-                    type="button"
-                  >
-                    <Pencil size={17} aria-hidden="true" />
-                  </button>
-                  <button
-                    className="icon-button"
-                    onClick={() => removeExercise(exercise)}
-                    title="Delete exercise"
-                    type="button"
-                  >
-                    <Trash2 size={17} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        ))}
-      </section>
+          {visibleExercises.length === 0 ? <p className="muted">No exercises for this filter.</p> : (
+            <RecordsTable label="Exercise library" columns={["Exercise", "Target muscle", "Movement", "Actions"]}>
+              {pageExercises.map((exercise) => (
+                <tr key={exercise.id}>
+                  <th scope="row">{exercise.name}</th>
+                  <td>{formatMuscleGroup(exercise.muscle_group)}</td>
+                  <td>{exercise.is_compound ? "Compound" : "Isolation"}</td>
+                  <td><div className="row exercise-actions">
+                    <button className="icon-button update" onClick={() => setExerciseForm(exercise)} aria-label={`Edit ${exercise.name}`} type="button">
+                      <Pencil size={17} aria-hidden="true" />
+                    </button>
+                    <button className="icon-button danger" onClick={() => removeExercise(exercise)} aria-label={`Delete ${exercise.name}`} type="button">
+                      <Trash2 size={17} aria-hidden="true" />
+                    </button>
+                  </div></td>
+                </tr>
+              ))}
+            </RecordsTable>
+          )}
+          <Pagination label="Exercise library pages" page={currentPage} totalPages={totalPages} onPageChange={setPage} />
+        </section>
+      )} />
 
       {exerciseForm ? (
         <Modal
@@ -300,7 +268,7 @@ export default function WorkoutSetupPage() {
               />
               Compound movement
             </label>
-            <button className="button primary" type="submit">
+            <button className={exerciseForm.id ? "button update" : "button primary"} type="submit">
               Save Exercise
             </button>
           </form>

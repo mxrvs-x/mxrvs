@@ -45,14 +45,14 @@ export default function AccountSettings({ email, onEmailChanged }: {
           )}
           {account.error && <p className="auth-error" role="alert">{account.error}</p>}
           <div className="row wrap">
-            <button className="button primary" type="submit" disabled={account.busy}>{account.busy ? "Working…" : "Save change"}</button>
+            <button className="button update" type="submit" disabled={account.busy}>{account.busy ? "Working…" : "Save change"}</button>
             <button className="button" type="button" disabled={account.busy} onClick={() => account.choose(null)}>Cancel</button>
           </div>
         </form>
       ) : (
         <div className="row wrap">
-          <button className="button" type="button" onClick={() => account.choose("email")}>Change email</button>
-          <button className="button" type="button" onClick={() => account.choose("password")}>Change password</button>
+          <button className="button update" type="button" onClick={() => account.choose("email")}>Change email</button>
+          <button className="button update" type="button" onClick={() => account.choose("password")}>Change password</button>
         </div>
       )}
       {account.notice && <p className="muted" role="status">{account.notice}</p>}

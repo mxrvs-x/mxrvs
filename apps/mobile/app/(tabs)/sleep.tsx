@@ -1,10 +1,11 @@
+import DateTimeField from "@/components/DateTimeField";
 import { KeyboardFormInput as TextInput, KeyboardFormScrollView } from "@/components/KeyboardForm";
 import PaginationControls from "@/components/PaginationControls";
 import ThemedAlert from "@/components/ThemedAlert";
 import { toLocalDateKey } from "@/lib/dates";
 import { recordReminderLogChange } from "@/lib/logReminders";
 import {
-  formatMinutes, parseSleepTime, sleepLocalTime, summarizeSleep, validateSleep,
+  formatMinutes, isSleepDate, parseSleepTime, sleepLocalTime, summarizeSleep, validateSleep,
   type ResumeType, type SleepEntry, type SleepLog, type Tracking,
 } from "@/lib/sleep";
 import { recordedSleepEntry, recordedSleepSeconds, type SleepRecording } from "@/lib/sleepRecording";
@@ -13,8 +14,9 @@ import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/lib/theme";
 import { useSleepLogs } from "@/lib/useSleepLogs";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { BarChart3 } from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { AppState, KeyboardAvoidingView, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 type SleepLogChange = { added?: string; removed?: string };
@@ -95,21 +97,33 @@ export default function SleepScreen() {
     return () => subscription.unsubscribe();
   }, []);
 
+  function refreshLogs() {
+    setPage(1);
+    logs.refresh();
+  }
+
   function finish(message: string, change: SleepLogChange) {
     if (userId) void recordReminderLogChange(userId, "sleep", change);
-    setPage(1);
     setEditor(null);
-    logs.refresh();
+    refreshLogs();
     setNotice(message);
   }
 
   return (
     <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: colors.background }}>
-      <ScrollView contentContainerStyle={styles.screen}>
-        <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Sleep</Text>
+      <ScrollView alwaysBounceVertical contentContainerStyle={styles.screen}
+        refreshControl={<RefreshControl refreshing={logs.loading} onRefresh={refreshLogs}
+          tintColor={colors.primary} colors={[colors.primary]} />}>
+        <View style={styles.row}>
+          <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Sleep</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Sleep reports" onPress={() => router.push("/sleep-reports")}
+            style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: 12, backgroundColor: colors.surfaceAlt }}>
+            <BarChart3 size={20} color={colors.text} />
+          </Pressable>
+        </View>
         {userId && <SleepRecorder key={userId} userId={userId} onSaved={finish}
           reviewRequested={review === "widget"} onReviewHandled={clearReviewRequest} />}
-        <Action label="Log sleep manually" onPress={() => setEditor({ log: null })} />
+        <Action label="Add sleep entry" onPress={() => setEditor({ log: null })} />
         <View style={styles.row}>
           <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>
             {history ? "Sleep History" : "Recent Logs"}
@@ -118,10 +132,7 @@ export default function SleepScreen() {
         </View>
         {logs.loading && <Text style={{ color: colors.textMuted }}>Loading sleep logs…</Text>}
         {logs.error ? (
-          <>
-            <Text accessibilityRole="alert" style={{ color: colors.danger }}>{logs.error}</Text>
-            <Action label="Retry" onPress={() => { setPage(1); logs.refresh(); }} />
-          </>
+          <Text accessibilityRole="alert" style={{ color: colors.danger }}>{logs.error} Pull down to retry.</Text>
         ) : null}
         {!logs.loading && !logs.error && !logs.rows.length && <Text style={{ color: colors.textMuted }}>No sleep logs yet.</Text>}
         {logs.rows.map((log) => (
@@ -321,25 +332,42 @@ function SleepRecorder({ userId, onSaved, reviewRequested, onReviewHandled }: {
           </View>}
         </>}
       {error ? <Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text> : null}
-      {reviewEntry && <SleepEditor log={null} recording={reviewEntry} onClose={() => setReview(false)} onDone={(message, change) => {
+      {reviewEntry && <SleepEditor log={null} recording={reviewEntry} onClose={() => setReview(false)} onDone={(message, change, editedExisting) => {
         setReview(false);
         onSaved(message, change);
-        void persist(null);
+        if (!editedExisting) void persist(null);
       }} />}
     </View>
   );
 }
 
-function SleepEditor({ log, recording, onClose, onDone }: {
-  log: SleepLog | null; recording?: SleepEntry; onClose: () => void; onDone: (message: string, change: SleepLogChange) => void;
+function SleepEditor({ log: originalLog, recording: originalRecording, onClose, onDone }: {
+  log: SleepLog | null; recording?: SleepEntry; onClose: () => void;
+  onDone: (message: string, change: SleepLogChange, editedExisting: boolean) => void;
 }) {
   const { colors } = useTheme();
+  const [log, setLog] = useState(originalLog);
+  const recording = log ? undefined : originalRecording;
   const [draft, setDraft] = useState(() => makeDraft(log ?? recording ?? null));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const operation = useRef(false);
   const nextId = useRef(Math.max(draft.awakenings.length, draft.naps.length));
+  const checkDate = isSleepDate(draft.day) && draft.day !== log?.log_date;
+  const matchingLogs = useSleepLogs(supabase, 1, 1, draft.day, checkDate);
+  const existingLog = matchingLogs.rows[0];
+  const dateBlocked = matchingLogs.loading || Boolean(matchingLogs.error || existingLog);
+
+  function editExisting(row: SleepLog) {
+    const next = makeDraft(row);
+    setLog(row);
+    setDraft(next);
+    setConfirmDelete(false);
+    setError("");
+    nextId.current = Math.max(next.awakenings.length, next.naps.length);
+  }
+
   function change(fields: Partial<SleepDraft>) {
     setDraft((current) => ({ ...current, ...fields }));
     setError("");
@@ -361,6 +389,7 @@ function SleepEditor({ log, recording, onClose, onDone }: {
 
   async function submit(remove = false) {
     if (operation.current) return;
+    if (!remove && dateBlocked) return;
     if (!remove && (!entry || validation)) { setError(validation); return; }
     if (remove && !log) return;
     operation.current = true;
@@ -377,9 +406,11 @@ function SleepEditor({ log, recording, onClose, onDone }: {
       onDone(
         remove ? "Sleep log deleted" : "Sleep logged",
         remove ? { removed: log?.log_date } : { removed: log?.log_date, added: entry?.log_date },
+        Boolean(log),
       );
     } catch (problem) {
       const code = (problem as { code?: string } | null)?.code;
+      if (code === "23505") matchingLogs.refresh();
       setError(code === "23505" ? "A sleep log already exists for this date. Open it from Sleep History to edit it."
         : remove ? "Could not delete the sleep log." : "Could not save the sleep log. Your entries are still here.");
     } finally {
@@ -395,16 +426,29 @@ function SleepEditor({ log, recording, onClose, onDone }: {
             <KeyboardFormScrollView contentContainerStyle={styles.screen}>
               <View style={styles.row}>
                 <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
-                  {recording ? "Review sleep" : log ? "Edit sleep" : "Log sleep"}
+                  {recording ? "Review sleep" : log ? "Edit sleep" : "Add sleep entry"}
                 </Text>
                 <Action label="Close" onPress={onClose} disabled={busy} />
               </View>
-              <Text style={{ color: colors.textMuted }}>Times in {draft.zone}. Use YYYY-MM-DD HH:MM in 24-hour time. Include the next date for times after midnight.</Text>
-              <Field label="Log date" value={draft.day} onChange={(day) => change({ day })} disabled={busy} placeholder="YYYY-MM-DD" />
-              <Field label="Bedtime (optional)" value={draft.bedtime} onChange={(bedtime) => change({ bedtime })} disabled={busy} />
-              <Field label="Fell asleep" value={draft.onset} onChange={(onset) => change({ onset })} disabled={busy} />
+              <Text style={{ color: colors.textMuted }}>Times use {draft.zone}. For overnight sleep, select the actual date for each event.</Text>
+              <DateTimeField label="Log date" value={draft.day} onChange={(day) => change({ day })} disabled={busy} />
+              {matchingLogs.loading && <Text accessibilityLiveRegion="polite" style={{ color: colors.textMuted }}>Checking log date…</Text>}
+              {matchingLogs.error ? (
+                <View style={styles.row}>
+                  <Text accessibilityRole="alert" style={{ color: colors.danger, flexShrink: 1 }}>Could not check this date.</Text>
+                  <Action label="Retry" disabled={busy} onPress={matchingLogs.refresh} />
+                </View>
+              ) : null}
+              {existingLog && (
+                <View style={[styles.card, { backgroundColor: colors.surface }]}>
+                  <Text accessibilityLiveRegion="polite" style={{ color: colors.textMuted }}>Sleep is already logged for this date.</Text>
+                  <Action label="Edit existing log" primary disabled={busy} onPress={() => editExisting(existingLog)} />
+                </View>
+              )}
+              <DateTimeField includeTime clearable defaultDate={draft.day} label="Bedtime (optional)" value={draft.bedtime} onChange={(bedtime) => change({ bedtime })} disabled={busy} />
+              <DateTimeField includeTime clearable defaultDate={draft.bedtime.slice(0, 10) || draft.day} label="Fell asleep" value={draft.onset} onChange={(onset) => change({ onset })} disabled={busy} />
               <Toggle label="Sleep onset is approximate" value={draft.approximate} onChange={(approximate) => change({ approximate })} disabled={busy} />
-              <Field label="Final wake-up" value={draft.wake} onChange={(wake) => change({ wake })} disabled={busy} />
+              <DateTimeField includeTime clearable defaultDate={draft.day} label="Final wake-up" value={draft.wake} onChange={(wake) => change({ wake })} disabled={busy} />
 
               <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Awakenings</Text>
               <Choices value={draft.tracking} choices={[["complete", "Complete"], ["partial", "Partial"], ["unknown", "Unknown"]]}
@@ -415,13 +459,13 @@ function SleepEditor({ log, recording, onClose, onDone }: {
                     <Text style={[styles.heading, { color: colors.text }]}>Awakening {index + 1}</Text>
                     <Action label="Remove" disabled={busy} onPress={() => change({ awakenings: draft.awakenings.filter((a) => a.id !== item.id) })} />
                   </View>
-                  <Field label="Woke up at (blank if unknown)" value={item.woke} disabled={busy} onChange={(woke) => changeAwakening(item.id, { woke })} />
+                  <DateTimeField includeTime clearable defaultDate={draft.onset.slice(0, 10) || draft.day} label="Woke up at (blank if unknown)" value={item.woke} disabled={busy} onChange={(woke) => changeAwakening(item.id, { woke })} />
                   <Toggle label="Wake time is approximate" value={item.wokeApproximate} disabled={busy} onChange={(wokeApproximate) => changeAwakening(item.id, { wokeApproximate })} />
                   <Text style={{ color: colors.text, fontWeight: "700" }}>Fell back asleep</Text>
                   <Choices value={item.resume} choices={[["timed", "Enter time"], ["immediate", "Immediately"], ["unknown", "Unknown"]]}
                     onChange={(resume) => changeAwakening(item.id, { resume, deduct: resume === "timed" })} disabled={busy} />
                   {item.resume === "timed" && <>
-                    <Field label="Fell back asleep at" value={item.resumed} disabled={busy} onChange={(resumed) => changeAwakening(item.id, { resumed })} />
+                    <DateTimeField includeTime defaultDate={item.woke.slice(0, 10) || draft.day} label="Fell back asleep at" value={item.resumed} disabled={busy} onChange={(resumed) => changeAwakening(item.id, { resumed })} />
                     <Toggle label="Return time is approximate" value={item.resumedApproximate} disabled={busy} onChange={(resumedApproximate) => changeAwakening(item.id, { resumedApproximate })} />
                   </>}
                   {item.resume !== "immediate" && <Toggle label="Deduct time from sleep" value={item.deduct} disabled={busy} onChange={(deduct) => changeAwakening(item.id, { deduct })} />}
@@ -438,8 +482,8 @@ function SleepEditor({ log, recording, onClose, onDone }: {
                     <Text style={[styles.heading, { color: colors.text }]}>Nap {index + 1}</Text>
                     <Action label="Remove" disabled={busy} onPress={() => change({ naps: draft.naps.filter((n) => n.id !== nap.id) })} />
                   </View>
-                  <Field label="Nap started" value={nap.start} disabled={busy} onChange={(start) => changeNap(nap.id, { start })} />
-                  <Field label="Nap ended" value={nap.end} disabled={busy} onChange={(end) => changeNap(nap.id, { end })} />
+                  <DateTimeField includeTime defaultDate={draft.day} label="Nap started" value={nap.start} disabled={busy} onChange={(start) => changeNap(nap.id, { start })} />
+                  <DateTimeField includeTime defaultDate={nap.start.slice(0, 10) || draft.day} label="Nap ended" value={nap.end} disabled={busy} onChange={(end) => changeNap(nap.id, { end })} />
                 </View>
               ))}
               <Action label="Add nap" disabled={busy} onPress={() => change({ naps: [...draft.naps, { id: nextId.current++, start: "", end: "" }] })} />
@@ -458,7 +502,7 @@ function SleepEditor({ log, recording, onClose, onDone }: {
                 </>
               ) : (
                 <>
-                  <Action label={busy ? "Saving…" : "Save sleep"} disabled={busy} primary onPress={() => void submit()} />
+                  <Action label={busy ? "Saving…" : "Save sleep"} disabled={busy || dateBlocked} primary onPress={() => void submit()} />
                   {log && <Action label="Delete log" disabled={busy} danger onPress={() => { setError(""); setConfirmDelete(true); }} />}
                 </>
               )}
@@ -482,7 +526,7 @@ function SleepSummary({ entry }: { entry: SleepEntry }) {
   );
 }
 
-function Field({ label, value, onChange, disabled, placeholder = "YYYY-MM-DD HH:MM", numeric, multiline }: {
+function Field({ label, value, onChange, disabled, placeholder, numeric, multiline }: {
   label: string; value: string; onChange: (value: string) => void; disabled: boolean;
   placeholder?: string; numeric?: boolean; multiline?: boolean;
 }) {

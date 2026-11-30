@@ -2,6 +2,11 @@
 
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import LogReportChart from "@/app/components/LogReportChart";
+import RecordsTable from "@/app/components/RecordsTable";
+import RecordDateFilter from "@/app/components/RecordDateFilter";
+import ReportTabs from "@/app/components/ReportTabs";
+import { REPORT_LOG_LIMIT, sleepReport } from "../../../../mobile/lib/logReports";
 import Pagination from "@/app/components/Pagination";
 import { MiniStat } from "@/app/components/shared";
 import { supabase } from "@/lib/supabase";
@@ -26,39 +31,41 @@ export default function SleepPage() {
         </div>
         <span className="muted">Log sleep in the mobile app.</span>
       </header>
-      <section className="grid two-col">
-        <div className="card stack log-panel">
-          <div className="field">
-            <label htmlFor="sleep-date">Filter by log date</label>
-            <input id="sleep-date" className="input" type="date" value={date} onChange={(event) => {
-              setDate(event.target.value);
-              setPage(1);
-            }} />
+      <ReportTabs reports={<SleepReport />} records={(
+        <section className="card stack">
+          <div className="row between wrap">
+            <h2>Sleep logs {!logs.loading && <span className="muted record-count">({logs.count})</span>}</h2>
+            <RecordDateFilter date={date} onChange={(value) => { setDate(value); setPage(1); }} />
           </div>
-          {date && <button className="button" type="button" onClick={() => { setDate(""); setPage(1); }}>Show all dates</button>}
-        </div>
-        <div className="stack log-panel">
-          <div className="row between">
-            <h2>Sleep Logs</h2>
-            <strong className="muted">{logs.loading ? "" : logs.count}</strong>
-          </div>
-          {logs.loading && <p className="muted" role="status">Loading sleep logs…</p>}
-          {logs.error && <div className="card stack">
+          {logs.loading && <p className="muted" role="status">Loading sleep logs?</p>}
+          {logs.error && <div className="stack">
             <p className="auth-error" role="alert">{logs.error}</p>
             <button className="button" type="button" onClick={() => { setPage(1); logs.refresh(); }}>Retry</button>
           </div>}
-          {!logs.loading && !logs.error && logs.rows.length === 0 && (
-            <div className="card muted">No sleep logs for this selection.</div>
+          {!logs.loading && !logs.error && logs.rows.length === 0 && <p className="muted">No sleep logs for this selection.</p>}
+          {logs.rows.length > 0 && (
+            <RecordsTable label="Sleep logs" columns={["Date", "Total sleep", "Overnight", "Awakenings", "Deducted awake", "Naps"]}>
+              {logs.rows.map((row) => {
+                const summary = summarizeSleep(row);
+                return (
+                  <tr key={row.id}>
+                    <th scope="row"><button type="button" className="record-link" aria-haspopup="dialog" onClick={(event) => {
+                      detailsTrigger.current = event.currentTarget;
+                      setSelectedLog(row);
+                    }}>{displayLogDate(row.log_date)}</button></th>
+                    <td>{formatMinutes(summary.total)}</td>
+                    <td>{formatMinutes(summary.overnight)}</td>
+                    <td>{summary.awakenings}</td>
+                    <td>{formatMinutes(row.awakening_tracking === "complete" ? summary.awake : null)}</td>
+                    <td>{formatMinutes(summary.naps)}</td>
+                  </tr>
+                );
+              })}
+            </RecordsTable>
           )}
-          {logs.rows.map((row) => (
-            <SleepRecord key={row.id} row={row} onOpen={(trigger) => {
-              detailsTrigger.current = trigger;
-              setSelectedLog(row);
-            }} />
-          ))}
           <Pagination page={page} totalPages={Math.ceil(logs.count / PAGE_SIZE)} onPageChange={setPage} />
-        </div>
-      </section>
+        </section>
+      )} />
       {selectedLog && <SleepDetails row={selectedLog} onClose={() => {
         setSelectedLog(null);
         detailsTrigger.current?.focus();
@@ -71,20 +78,10 @@ function displayLogDate(date: string) {
   return new Date(`${date}T00:00:00`).toLocaleDateString(undefined, { dateStyle: "medium" });
 }
 
-function SleepRecord({ row, onOpen }: { row: SleepLog; onOpen: (trigger: HTMLButtonElement) => void }) {
-  const summary = summarizeSleep(row);
-  const date = displayLogDate(row.log_date);
-  return (
-    <button className="list-item stack sleep-log" type="button" aria-haspopup="dialog"
-      aria-label={`Sleep log for ${date}`} onClick={(event) => onOpen(event.currentTarget)}>
-      <strong>{date}</strong>
-      <span className="row wrap">
-        <span className="stat"><span>{summary.totalLabel}</span><strong>{formatMinutes(summary.total)}</strong></span>
-        <span className="stat"><span>Awakenings</span><strong>{summary.awakenings}</strong></span>
-        <span className="stat"><span>Naps</span><strong>{formatMinutes(summary.naps)}</strong></span>
-      </span>
-    </button>
-  );
+function SleepReport() {
+  const logs = useSleepLogs(supabase, 1, REPORT_LOG_LIMIT);
+  return <LogReportChart title="Sleep trends" report={sleepReport(logs.rows)} loading={logs.loading}
+    error={logs.error} refresh={logs.refresh} />;
 }
 
 function SleepDetails({ row, onClose }: { row: SleepLog; onClose: () => void }) {

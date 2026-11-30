@@ -2,6 +2,8 @@
 
 import { Check, Minus, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import ReportTabs from "@/app/components/ReportTabs";
+import RecordsTable from "@/app/components/RecordsTable";
 import Pagination from "@/app/components/Pagination";
 import {
   ActivityCalendar,
@@ -81,6 +83,7 @@ export default function CreatinePage() {
         title: "Remove Creatine Log?",
         text: `This will remove the 5g log for ${formatDate(selectedDate)}.`,
         confirmButtonText: "Remove",
+        destructive: true,
       });
 
       if (!confirmed) return;
@@ -127,35 +130,36 @@ export default function CreatinePage() {
         </div>
       </header>
 
-      <section className="grid two-col">
-        <div className="stack">
-          <div className="card stack">
-            <div className="row between">
-              <div>
-                <h2>{selectedLog ? "Logged" : "Not logged"}</h2>
-                <p className="muted">{formatDate(selectedDate)}</p>
+      <ReportTabs reports={(
+        <section className="grid two-col" style={{ alignItems: "start" }}>
+          <div className="stack">
+            <div className="card stack">
+              <div className="row between">
+                <div>
+                  <h2>{selectedLog ? "Logged" : "Not logged"}</h2>
+                  <p className="muted">{formatDate(selectedDate)}</p>
+                </div>
+                <div className={selectedLog ? "check-dot active" : "check-dot"} style={{ height: 66, width: 66 }}>
+                  {selectedLog ? <Check size={30} /> : <Minus size={30} />}
+                </div>
               </div>
-              <div className={selectedLog ? "check-dot active" : "check-dot"} style={{ height: 66, width: 66 }}>
-                {selectedLog ? <Check size={30} /> : <Minus size={30} />}
-              </div>
+              <button className={selectedLog ? "button danger" : "button primary"} onClick={toggleLog} type="button">
+                {selectedLog ? <X size={18} aria-hidden="true" /> : <Check size={18} aria-hidden="true" />}
+                {selectedLog ? "Remove Log" : "Log 5g"}
+              </button>
             </div>
-            <button className={selectedLog ? "button" : "button primary"} onClick={toggleLog} type="button">
-              {selectedLog ? <X size={18} aria-hidden="true" /> : <Check size={18} aria-hidden="true" />}
-              {selectedLog ? "Remove Log" : "Log 5g"}
-            </button>
+
+            <ActivityCalendar
+              activeDates={activeDates}
+              marker="5"
+              selectedDate={selectedDate}
+              onSelectDate={setSelectedDate}
+              onVisibleMonthChange={(month, year) => {
+                setCalendarMonth(month);
+                setCalendarYear(year);
+              }}
+            />
           </div>
-
-          <ActivityCalendar
-            activeDates={activeDates}
-            marker="5"
-            selectedDate={selectedDate}
-            onSelectDate={setSelectedDate}
-            onVisibleMonthChange={(month, year) => {
-              setCalendarMonth(month);
-              setCalendarYear(year);
-            }}
-          />
-
           <div className="card">
             <div className="row between">
               <h2>Attendance</h2>
@@ -165,36 +169,18 @@ export default function CreatinePage() {
               <CreatineChart logs={logs} />
             </div>
           </div>
-        </div>
-
-        <div className="stack log-panel">
-          <div className="row between">
-            <h2>History</h2>
-            <strong className="muted">{logs.length}</strong>
-          </div>
-          <div className="stack log-scroll">
-            {logs.length === 0 ? (
-              <div className="card">
-                <p className="muted">No creatine logs yet.</p>
-              </div>
-            ) : null}
-            {paginatedLogs.map((log) => (
-              <article className="list-item row between" key={log.id}>
-                <div>
-                  <h3>{formatDate(log.date)}</h3>
-                  <p className="muted">{log.grams}g creatine</p>
-                </div>
-                <span className="check-dot active"><Check size={17} /></span>
-              </article>
-            ))}
-          </div>
-          <Pagination
-            page={page}
-            totalPages={totalPages}
-            onPageChange={setPage}
-          />
-        </div>
-      </section>
+        </section>
+      )} records={(
+        <section className="card stack">
+          <div className="row between wrap"><h2>Creatine history</h2><strong className="muted">{logs.length} logs</strong></div>
+          {logs.length === 0 ? <p className="muted">No creatine logs yet.</p> : (
+            <RecordsTable label="Creatine history" columns={["Date", "Creatine"]}>
+              {paginatedLogs.map((log) => <tr key={log.id}><th scope="row">{formatDate(log.date)}</th><td>{log.grams} g</td></tr>)}
+            </RecordsTable>
+          )}
+          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+        </section>
+      )} />
     </div>
   );
 }

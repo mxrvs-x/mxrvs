@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import DailyActivityHistory from "@/app/components/DailyActivityHistory";
+import RecordDateFilter from "@/app/components/RecordDateFilter";
 import Pagination from "@/app/components/Pagination";
 import {
   CardioReportChart,
@@ -123,37 +124,22 @@ function CardioSessions() {
       <section className="card stack" aria-labelledby="cardio-sessions-title">
         <div className="row between wrap">
           <h2 id="cardio-sessions-title">Logged sessions <span className="muted record-count">({visibleSessions.length})</span></h2>
-          <div className="chips">
-            {(["all", "running", "walking"] as const).map((type) => (
-              <button className={selectedType === type ? "chip active" : "chip"} aria-pressed={selectedType === type} key={type} onClick={() => { setSelectedType(type); setPage(1); }} type="button">
-                {type === "all" ? "All" : type === "running" ? "Run" : "Walk"}
-              </button>
-            ))}
+          <div className="row wrap">
+            <RecordDateFilter date={selectedDate ?? ""} onChange={(date) => { setSelectedDate(date || null); setPage(1); }} />
+            <div className="chips">
+              {(["all", "running", "walking"] as const).map((type) => (
+                <button className={selectedType === type ? "chip active" : "chip"} aria-pressed={selectedType === type} key={type} onClick={() => { setSelectedType(type); setPage(1); }} type="button">
+                  {type === "all" ? "All" : type === "running" ? "Run" : "Walk"}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
         <div className="records-table-scroll" tabIndex={0} role="region" aria-label="Session records">
           <table className="records-table" aria-labelledby="cardio-sessions-title">
             <thead>
               <tr>
-                <th scope="col">
-                  <label className="table-date-filter">
-                    Date
-                    <input
-                      aria-label="Filter sessions by date"
-                      type="date"
-                      value={selectedDate ?? ""}
-                      onChange={(event) => {
-                        setSelectedDate(event.target.value || null);
-                        setPage(1);
-                      }}
-                    />
-                  </label>
-                  {selectedDate && (
-                    <button className="chip table-clear-date" type="button" onClick={() => { setSelectedDate(null); setPage(1); }}>
-                      Clear date
-                    </button>
-                  )}
-                </th>
+                <th scope="col">Date</th>
                 <th scope="col">Session</th>
                 <th scope="col">Distance</th>
                 <th scope="col">Time</th>

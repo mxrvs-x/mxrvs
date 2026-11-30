@@ -46,7 +46,7 @@ import {
   loadBodyWeightLogs,
   loadLatestBodyWeightLog,
   loadOfflineProfileFallback,
-  logBodyWeightOffline,
+  saveBodyWeightEntry,
   saveOfflineBodyWeightLog,
   syncOfflineBodyWeightLogs,
   type BodyWeightLogRecord,
@@ -108,6 +108,9 @@ const mockLookupEq = jest.fn();
 const mockLookupLimit = jest.fn();
 const mockInsert = jest.fn();
 const mockInsertSingle = jest.fn();
+const mockUpdate = jest.fn();
+const mockUpdateEq = jest.fn();
+const mockUpdateSingle = jest.fn();
 const mockListResult = jest.fn();
 const mockLatestMaybeSingle = jest.fn();
 
@@ -135,6 +138,9 @@ function installSupabaseScenario() {
   mockInsert.mockReturnValue({
     select: jest.fn(() => ({ single: mockInsertSingle })),
   });
+  const updateChain = { eq: mockUpdateEq, select: jest.fn(() => ({ single: mockUpdateSingle })) };
+  mockUpdate.mockReturnValue(updateChain);
+  mockUpdateEq.mockReturnValue(updateChain);
 
   mockFrom.mockImplementation((table: string) => {
     if (table !== "body_weight_logs") {
@@ -146,6 +152,7 @@ function installSupabaseScenario() {
         columns === "id" ? lookupChain : dataChain,
       ),
       insert: mockInsert,
+      update: mockUpdate,
     };
   });
 }
@@ -177,7 +184,7 @@ describe("offline body-weight synchronization", () => {
     jest.useRealTimers();
   });
 
-  it("deduplicates only the same measurement timestamp", async () => {
+  it("keeps one pending measurement per account and calendar date", async () => {
     await saveOfflineBodyWeightLog(offlineWeight());
     await saveOfflineBodyWeightLog(
       offlineWeight({
@@ -195,10 +202,9 @@ describe("offline body-weight synchronization", () => {
     );
 
     const pending = await getOfflineBodyWeightLogs();
-    expect(pending).toHaveLength(2);
+    expect(pending).toHaveLength(1);
     expect(pending.map((log) => log.temp_id)).toEqual([
       "offline-weight-newest",
-      "offline-weight-1",
     ]);
   });
 
@@ -318,7 +324,7 @@ describe("offline body-weight synchronization", () => {
     await expect(loadBodyWeightLogs()).resolves.toEqual([cached]);
   });
 
-  it("preserves multiple same-day measurements in offline history", async () => {
+  it("shows the pending measurement for a date in offline history", async () => {
     const morning = storedWeight();
     const evening = offlineWeight({
       temp_id: "offline-evening",
@@ -331,17 +337,15 @@ describe("offline body-weight synchronization", () => {
     mockIsOnline.mockResolvedValue(false);
 
     const logs = await loadBodyWeightLogs();
-    expect(logs).toHaveLength(2);
-    expect(logs.map((log) => log.logged_at)).toEqual([
-      evening.logged_at,
-      morning.logged_at,
-    ]);
+    expect(logs).toHaveLength(1);
+    expect(logs[0].logged_at).toBe(evening.logged_at);
   });
 
   it("creates and caches a deterministic offline measurement", async () => {
     jest.useFakeTimers().setSystemTime(new Date("2026-11-21T10:00:00.000Z"));
 
-    const created = await logBodyWeightOffline({
+    mockIsOnline.mockResolvedValue(false);
+    const { saved: created } = await saveBodyWeightEntry("user-1", {
       date: "2026-11-21",
       logged_at: "2026-11-21T10:00:00.000Z",
       weight_kg: 70,
@@ -358,6 +362,50 @@ describe("offline body-weight synchronization", () => {
       weight_kg: 70,
     });
     expect(mockCacheOfflineBodyWeightKg).toHaveBeenCalledWith(70);
+  });
+
+  it("blocks a new log when Supabase already has a measurement for the day", async () => {
+    const existing = storedWeight();
+    mockLatestMaybeSingle.mockResolvedValue({ data: existing, error: null });
+    await expect(saveBodyWeightEntry("user-1", offlineWeight())).resolves.toEqual({ existing });
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  it("queues an explicit edit to the existing row and updates it on sync", async () => {
+    const original = storedWeight();
+    const values = { ...offlineWeight(), weight_kg: 72, body_fat_percent: null };
+    mockIsOnline.mockResolvedValue(false);
+    await saveBodyWeightEntry("user-1", values, original);
+    expect(await getOfflineBodyWeightLogs()).toEqual([expect.objectContaining({ target_id: original.id, weight_kg: 72 })]);
+
+    mockIsOnline.mockResolvedValue(true);
+    mockUpdateSingle.mockResolvedValue({ data: { ...original, weight_kg: 72 }, error: null });
+    await expect(syncOfflineBodyWeightLogs()).resolves.toEqual({ synced: 1, remaining: 0 });
+    expect(mockUpdate).toHaveBeenCalledWith({ weight_kg: 72, body_fat_percent: null });
+    expect(mockUpdateEq).toHaveBeenCalledWith("id", original.id);
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unsynced new measurement if another device logged that day", async () => {
+    await saveOfflineBodyWeightLog(offlineWeight());
+    mockInsertSingle.mockResolvedValue({ data: null, error: { code: "23505" } });
+    await expect(syncOfflineBodyWeightLogs()).resolves.toEqual({ synced: 0, remaining: 1 });
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it("keeps a newer offline edit when the earlier insert finishes", async () => {
+    const original = offlineWeight();
+    await saveOfflineBodyWeightLog(original);
+    const upload = deferred<{ data: BodyWeightLogRecord; error: null }>();
+    const started = deferred<void>();
+    mockInsertSingle.mockImplementationOnce(() => { started.resolve(); return upload.promise; });
+    const sync = syncOfflineBodyWeightLogs();
+    await started.promise;
+    await saveOfflineBodyWeightLog({ ...original, weight_kg: 72 });
+    const remote = storedWeight();
+    upload.resolve({ data: remote, error: null });
+    await expect(sync).resolves.toEqual({ synced: 1, remaining: 1 });
+    expect(await getOfflineBodyWeightLogs()).toEqual([expect.objectContaining({ target_id: remote.id, weight_kg: 72 })]);
   });
 
   it("returns the cached latest measurement without network access", async () => {

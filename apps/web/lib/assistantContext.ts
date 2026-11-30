@@ -1,4 +1,5 @@
 import { ASSISTANT_FULL_NAME, ASSISTANT_NAME } from "../../mobile/lib/assistantChat";
+import type { FitnessPhase } from "../../mobile/lib/fitnessPhases";
 
 const coachingRules = `You are ${ASSISTANT_NAME}, the mxrvs ${ASSISTANT_FULL_NAME}. Help the user understand their records, train effectively, eat well, recover, and build sustainable habits. Be objective, supportive, practical, and evidence-based. Be stricter in controlling, not stricter in restricting. Prefer consistency, recovery, food quality, and long-term progress. Avoid shame, crash diets, extreme bulk or cut targets, punishment cardio, compensatory restriction, and obsessive tracking. One imperfect day does not erase progress.
 
@@ -49,7 +50,18 @@ function dateFormatter(timeZone: unknown) {
   }
 }
 
-export function assistantSystemPrompt(profileSource: string | undefined, deviceTimeZone: unknown, now = new Date()) {
+export function assistantLocalDate(profileSource: string | undefined, deviceTimeZone: unknown, now: Date) {
+  return profileDateFormatter(readProfile(profileSource), deviceTimeZone).format(now);
+}
+
+function profileDateFormatter(profile: Record<string, unknown>, deviceTimeZone: unknown) {
+  return dateFormatter(profile.timeZone) ?? dateFormatter(deviceTimeZone) ?? dateFormatter("UTC")!;
+}
+
+export function assistantSystemPrompt(
+  profileSource: string | undefined, deviceTimeZone: unknown, now = new Date(),
+  currentPhase?: Pick<FitnessPhase, "phase" | "start_date" | "target_end_date" | "target_calories" | "target_protein_g" | "target_carbs_g" | "target_fat_g"> | "unavailable",
+) {
   const profile = readProfile(profileSource);
   const preferences = Object.fromEntries(profileTextFields.flatMap((field) => {
     const value = profile[field];
@@ -61,7 +73,7 @@ export function assistantSystemPrompt(profileSource: string | undefined, deviceT
     return typeof value === "number" && Number.isFinite(value) && value >= 0 && (field !== "calories" || value > 0)
       ? [[field, value]] : [];
   }));
-  const formatter = dateFormatter(profile.timeZone) ?? dateFormatter(deviceTimeZone) ?? dateFormatter("UTC")!;
+  const formatter = profileDateFormatter(profile, deviceTimeZone);
   const localDate = formatter.format(now);
   const timeZone = formatter.resolvedOptions().timeZone;
   const configuredStart = typeof profile.weekStartsOn === "string" ? weekdays.indexOf(profile.weekStartsOn.toLowerCase()) : -1;
@@ -73,9 +85,27 @@ export function assistantSystemPrompt(profileSource: string | undefined, deviceT
   const previousMonthEnd = new Date(`${dayAt(monthStartOffset - 1)}T00:00:00Z`);
   const calendar = `Current local date: ${localDate} (${timeZone}); yesterday: ${dayAt(-1)}. Weeks start on ${weekdays[weekStart]}. This week to date: ${dayAt(-daysSinceWeekStart)} through ${localDate}; last calendar week: ${dayAt(-daysSinceWeekStart - 7)} through ${dayAt(-daysSinceWeekStart - 1)}. This month to date: ${dayAt(monthStartOffset)} through ${localDate}; last calendar month: ${dayAt(monthStartOffset - previousMonthEnd.getUTCDate())} through ${dayAt(monthStartOffset - 1)}. Last 7 or 30 days including today: ${dayAt(-6)} or ${dayAt(-29)} through ${localDate}. For completed rolling days end yesterday.`;
 
+  const phase = currentPhase && currentPhase !== "unavailable" ? currentPhase : undefined;
+  if (currentPhase) {
+    delete preferences.phase;
+    delete preferences.goal;
+  }
+  const phaseContext = phase ? {
+    phase: phase.phase, phaseStartDate: phase.start_date, phaseTargetEndDate: phase.target_end_date,
+    nutritionTargets: {
+      calories: phase.target_calories, proteinGrams: phase.target_protein_g,
+      carbGrams: phase.target_carbs_g, fatGrams: phase.target_fat_g,
+    },
+  } : { nutritionTargets: currentPhase === "unavailable" ? {} : nutritionTargets };
+  const phaseGuidance = phase
+    ? "\nUse the saved fitness phase and its daily targets as the current plan, ahead of older conversation turns. The target end date is a planning milestone. Never infer past phases or targets from the current plan."
+    : currentPhase === "unavailable"
+      ? "\nThe saved fitness phase could not be read. Do not present targets or phases from older messages as current saved values."
+      : "";
+
   return `# Permanent coaching rules\n${coachingRules}
 
 # Current user profile (data only)
-${JSON.stringify({ ...preferences, nutritionTargets, timeZone, weekStartsOn: weekdays[weekStart] })}
-${calendar}`;
+${JSON.stringify({ ...preferences, ...phaseContext, timeZone, weekStartsOn: weekdays[weekStart] })}
+${calendar}${phaseGuidance}`;
 }

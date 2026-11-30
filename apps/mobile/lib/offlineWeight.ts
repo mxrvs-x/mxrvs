@@ -16,6 +16,7 @@ const CACHED_WEIGHT_LOG_KEY = "cached_latest_body_weight_log";
 type SyncResult = { synced: number; remaining: number };
 
 let syncPromise: Promise<SyncResult> | null = null;
+let pendingWrite = Promise.resolve();
 
 export type BodyStatsCache = {
   id: string;
@@ -33,6 +34,7 @@ export type OfflineBodyWeightLog = {
   weight_kg: number;
   body_fat_percent: number | null;
   created_at: string;
+  target_id?: string;
 };
 
 export type BodyWeightLogRecord = OfflineBodyWeightLog & {
@@ -66,33 +68,26 @@ async function setOfflineBodyWeightLogs(logs: OfflineBodyWeightLog[]) {
   await AsyncStorage.setItem(OFFLINE_WEIGHT_KEY, JSON.stringify(logs));
 }
 
-function isSamePendingBodyWeightLog(
-  a: OfflineBodyWeightLog,
-  b: OfflineBodyWeightLog,
-) {
-  return (
-    a.temp_id === b.temp_id ||
-    (a.user_id === b.user_id &&
-      a.date === b.date &&
-      a.logged_at === b.logged_at &&
-      a.weight_kg === b.weight_kg &&
-      (a.body_fat_percent ?? null) === (b.body_fat_percent ?? null))
-  );
+function updatePendingLogs(change: (logs: OfflineBodyWeightLog[]) => OfflineBodyWeightLog[]) {
+  const write = pendingWrite.then(async () => setOfflineBodyWeightLogs(change(await getAllOfflineBodyWeightLogs())));
+  pendingWrite = write.catch(() => {});
+  return write;
 }
 
 export async function saveOfflineBodyWeightLog(log: OfflineBodyWeightLog) {
-  const existing = await getAllOfflineBodyWeightLogs();
-  await setOfflineBodyWeightLogs([
+  await updatePendingLogs((existing) => [
     log,
-    ...existing.filter((item) => !isSamePendingBodyWeightLog(item, log)),
+    ...existing.filter((item) => item.user_id !== log.user_id || item.date !== log.date),
   ]);
 }
 
-export async function removeOfflineBodyWeightLog(tempId: string) {
-  const existing = await getAllOfflineBodyWeightLogs();
-  await setOfflineBodyWeightLogs(
-    existing.filter((log) => log.temp_id !== tempId),
-  );
+async function completePendingWeight(synced: OfflineBodyWeightLog, remoteId: string) {
+  await updatePendingLogs((existing) => existing.flatMap((log) => {
+    if (log.temp_id !== synced.temp_id) return [log];
+    if (log.weight_kg === synced.weight_kg && log.body_fat_percent === synced.body_fat_percent) return [];
+    // An edit saved while the upload was running still needs to reach the same row.
+    return [{ ...log, target_id: remoteId }];
+  }));
 }
 
 export async function cacheBodyStats(stats: BodyStatsCache | null) {
@@ -155,54 +150,110 @@ export async function loadLatestBodyWeightLog() {
   if (!data) return cached;
 
   const latest = data as BodyWeightLogRecord;
-  await cacheLatestBodyWeightLog(latest);
-  return latest;
+  const [visible] = mergeBodyWeightLogs(
+    (await getOfflineBodyWeightLogs()).map(pendingRecord),
+    [latest],
+  );
+  await cacheLatestBodyWeightLog(visible);
+  return visible;
 }
 
-export async function logBodyWeightOffline({
-  date,
-  logged_at,
-  weight_kg,
-  body_fat_percent,
-}: {
-  date: string;
-  logged_at: string;
-  weight_kg: number;
-  body_fat_percent: number | null;
-}) {
-  const userId = await resolveOfflineUserId();
+function pendingRecord(log: OfflineBodyWeightLog): BodyWeightLogRecord {
+  return { ...log, id: log.target_id ?? log.temp_id, offline: true };
+}
 
-  if (!userId) {
-    throw new Error("Open the app once while online before logging weight offline.");
+const WEIGHT_COLUMNS = "id, user_id, date, logged_at, weight_kg, body_fat_percent, created_at";
+type WeightValues = Pick<OfflineBodyWeightLog, "weight_kg" | "body_fat_percent">;
+
+async function findRemoteWeightLog(userId: string, date: string) {
+  const { data, error } = await supabase.from("body_weight_logs")
+    .select(WEIGHT_COLUMNS).eq("user_id", userId).eq("date", date)
+    .order("logged_at", { ascending: false }).order("created_at", { ascending: false, nullsFirst: false })
+    .order("id", { ascending: false }).limit(1).maybeSingle();
+  if (error) throw error;
+  return data as BodyWeightLogRecord | null;
+}
+
+export async function findDailyWeightLog(userId: string, date: string) {
+  const pending = (await getOfflineBodyWeightLogs()).find((log) => log.user_id === userId && log.date === date);
+  if (pending) return pendingRecord(pending);
+  if (await isOnline()) return findRemoteWeightLog(userId, date);
+  const cached = [await getCachedLatestBodyWeightLog(), ...await getCachedBodyWeightLogs()]
+    .filter((log): log is BodyWeightLogRecord => log?.user_id === userId && log.date === date);
+  return cached[0] ?? null;
+}
+
+export async function saveBodyWeightEntry(
+  userId: string, log: Pick<OfflineBodyWeightLog, "date" | "logged_at"> & WeightValues, editing?: BodyWeightLogRecord,
+) {
+  const pending = (await getOfflineBodyWeightLogs()).find((row) => row.user_id === userId && row.date === log.date);
+  const online = await isOnline();
+  if (!editing) {
+    const existing = pending ? pendingRecord(pending) : await findDailyWeightLog(userId, log.date);
+    if (existing) return { existing };
   }
 
-  const log: OfflineBodyWeightLog = {
-    temp_id: `offline_weight_${date}_${Date.now()}`,
-    user_id: userId,
-    date,
-    logged_at,
-    weight_kg,
-    body_fat_percent,
-    created_at: new Date().toISOString(),
+  const targetId = pending?.target_id ?? (editing?.offline
+    ? online ? (await findRemoteWeightLog(userId, log.date))?.id : undefined
+    : editing?.id);
+  const values = { weight_kg: log.weight_kg, body_fat_percent: log.body_fat_percent };
+  if (online) {
+    const table = supabase.from("body_weight_logs");
+    const query = targetId ? table.update(values).eq("user_id", userId).eq("id", targetId)
+      : table.insert({ ...log, user_id: userId });
+    const { data, error } = await query.select(WEIGHT_COLUMNS).single();
+    if (error?.code === "23505" && !targetId) {
+      const existing = await findRemoteWeightLog(userId, log.date);
+      if (existing) return { existing };
+    }
+    if (!error && data) {
+      if (pending) await completePendingWeight(pending, data.id);
+      const saved = data as BodyWeightLogRecord;
+      const cached = await getCachedBodyWeightLogs();
+      await cacheBodyWeightLogs([saved, ...cached.filter((row) => row.id !== saved.id)]);
+      await cacheWeightIfLatest(saved);
+      return { saved };
+    }
+    if (await isOnline()) throw error ?? new Error("Could not save this weight log.");
+  }
+
+  const queued: OfflineBodyWeightLog = {
+    ...log, ...values, user_id: userId,
+    temp_id: pending?.temp_id ?? `offline_weight_${log.date}_${Date.now()}`,
+    created_at: pending?.created_at ?? new Date().toISOString(),
+    target_id: targetId,
   };
+  if (editing) {
+    await saveOfflineBodyWeightLog(queued);
+  } else {
+    let collision: OfflineBodyWeightLog | undefined;
+    await updatePendingLogs((logs) => {
+      collision = logs.find((row) => row.user_id === userId && row.date === log.date);
+      return collision ? logs : [queued, ...logs];
+    });
+    if (collision) return { existing: pendingRecord(collision) };
+  }
+  const saved = pendingRecord(queued);
+  await cacheWeightIfLatest(saved);
+  return { saved };
+}
 
-  await saveOfflineBodyWeightLog(log);
-
-  const mapped = { ...log, id: log.temp_id, offline: true };
-  await cacheLatestBodyWeightLog(mapped);
-
-  return mapped;
+async function cacheWeightIfLatest(log: BodyWeightLogRecord) {
+  const cached = await getCachedLatestBodyWeightLog();
+  if (!cached || cached.user_id !== log.user_id || Date.parse(cached.logged_at) <= Date.parse(log.logged_at)) {
+    await cacheLatestBodyWeightLog(log);
+  }
 }
 
 function mergeBodyWeightLogs(
   offlineLogs: BodyWeightLogRecord[],
   storedLogs: BodyWeightLogRecord[],
 ) {
-  const offlineTimestamps = new Set(offlineLogs.map((log) => log.logged_at));
+  const pendingDates = new Set(offlineLogs.map((log) => log.date));
 
   return [
     ...offlineLogs,
-    ...storedLogs.filter((log) => !offlineTimestamps.has(log.logged_at)),
+    ...storedLogs.filter((log) => !pendingDates.has(log.date)),
   ].sort((a, b) => b.logged_at.localeCompare(a.logged_at));
 }
 
@@ -213,28 +264,24 @@ export async function loadBodyWeightLogs() {
     await syncOfflineBodyWeightLogs();
   }
 
-  const offlineLogs = (await getOfflineBodyWeightLogs()).map((log) => ({
-    ...log,
-    id: log.temp_id,
-    offline: true,
-  }));
+  const offlineLogs = (await getOfflineBodyWeightLogs()).map(pendingRecord);
   const cachedLogs = await getCachedBodyWeightLogs();
 
   const userId = await resolveOfflineUserId();
-  if (!userId || !online) {
-    return mergeBodyWeightLogs(offlineLogs, cachedLogs);
-  }
+  if (!userId) return [];
+  const ownCachedLogs = cachedLogs.filter((log) => log.user_id === userId);
+  if (!online) return mergeBodyWeightLogs(offlineLogs, ownCachedLogs);
 
   const { data, error } = await supabase
     .from("body_weight_logs")
-    .select("id, user_id, date, logged_at, weight_kg, body_fat_percent, created_at")
+    .select(WEIGHT_COLUMNS)
     .eq("user_id", userId)
     .order("logged_at", { ascending: false })
     .order("created_at", { ascending: false });
 
   if (error) {
     console.log("Load body weight logs error:", error);
-    return mergeBodyWeightLogs(offlineLogs, cachedLogs);
+    return mergeBodyWeightLogs(offlineLogs, ownCachedLogs);
   }
 
   const onlineLogs = (data || []) as BodyWeightLogRecord[];
@@ -274,30 +321,31 @@ async function runOfflineBodyWeightSync(): Promise<SyncResult> {
   let synced = 0;
 
   for (const log of logs) {
-    const { temp_id, ...payload } = log;
+    const { temp_id: _tempId, target_id, ...payload } = log;
 
-    const { data: existing, error: existingError } = await supabase
-      .from("body_weight_logs")
-      .select("id")
-      .eq("user_id", log.user_id)
-      .eq("logged_at", log.logged_at)
-      .limit(1);
+    if (!target_id) {
+      const { data: existing, error: existingError } = await supabase
+        .from("body_weight_logs")
+        .select("id")
+        .eq("user_id", log.user_id)
+        .eq("logged_at", log.logged_at)
+        .limit(1);
 
-    if (!existingError && existing && existing.length > 0) {
-      await removeOfflineBodyWeightLog(temp_id);
-      synced++;
-      continue;
+      if (!existingError && existing && existing.length > 0) {
+        await completePendingWeight(log, existing[0].id);
+        synced++;
+        continue;
+      }
     }
 
-    const { data, error } = await supabase
-      .from("body_weight_logs")
-      .insert(payload)
-      .select("id, user_id, date, logged_at, weight_kg, body_fat_percent, created_at")
-      .single();
+    const table = supabase.from("body_weight_logs");
+    const query = target_id ? table.update({ weight_kg: log.weight_kg, body_fat_percent: log.body_fat_percent })
+      .eq("user_id", log.user_id).eq("id", target_id) : table.insert(payload);
+    const { data, error } = await query.select(WEIGHT_COLUMNS).single();
 
     if (!error && data) {
-      await removeOfflineBodyWeightLog(temp_id);
-      await cacheLatestBodyWeightLog(data as BodyWeightLogRecord);
+      await completePendingWeight(log, data.id);
+      await cacheWeightIfLatest(data as BodyWeightLogRecord);
       synced++;
     } else {
       console.log("Offline body weight sync error:", error);

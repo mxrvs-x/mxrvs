@@ -14,7 +14,7 @@ const mainTabs = [
 ] as const;
 
 const drawerTabs = [
-  { name: "sleep", history: null, label: "Sleep", Icon: Moon },
+  { name: "sleep", history: "sleep-reports", label: "Sleep", Icon: Moon },
   { name: "creatine", history: "creatine-history", label: "Creatine", Icon: FlaskConical },
   { name: "profile", history: "weight-reports", label: "Profile", Icon: UserRound },
 ] as const;
@@ -65,7 +65,7 @@ function CompactTabBar({ state, emitter, navigateToTab, insets, onHeight, keyboa
         shadowOffset: { width: 0, height: -4 },
       }}>
         {mainTabs.map(({ name, label, Icon }) => {
-          const selected = activeRoute === name;
+          const selected = activeRoute === name || (name === "macros" && activeRoute === "macro-reports");
           const color = selected ? colors.primary : colors.textMuted;
           return (
             <Pressable
@@ -169,6 +169,8 @@ export default function TabsLayout() {
       ))}
       <Tabs.Screen name="overall-activity" />
       <Tabs.Screen name="weight-reports" />
+      <Tabs.Screen name="macro-reports" />
+      <Tabs.Screen name="sleep-reports" />
       <Tabs.Screen name="creatine-history" />
     </Tabs>
     <AssistantLauncher tabBarHeight={tabBarHeight} keyboardOpen={keyboardOpen} />
