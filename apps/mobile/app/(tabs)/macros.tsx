@@ -1,64 +1,45 @@
+import DateTimeField from "@/components/DateTimeField";
 import { KeyboardFormInput as TextInput, KeyboardFormScrollView } from "@/components/KeyboardForm";
 import PaginationControls from "@/components/PaginationControls";
 import ThemedAlert from "@/components/ThemedAlert";
 import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/lib/theme";
-import { Pencil, Trash2, X } from "lucide-react-native";
-import { useState } from "react";
-import { Keyboard, KeyboardAvoidingView, Modal, Pressable, Text, View } from "react-native";
+import { BarChart3, Pencil, Trash2, X } from "lucide-react-native";
+import { useRouter } from "expo-router";
+import { useState, type ReactNode } from "react";
+import { Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { formatMacroDate, isMacroDate, macroFields, macroToday, type DailyMacroLog } from "@/lib/dailyMacros";
 import { useDailyMacroHistory, useDailyMacros, useMacroLogEditor } from "@/lib/useDailyMacros";
 
 export default function MacrosScreen() {
   const { colors } = useTheme();
-  const [date, setDate] = useState(macroToday);
-  const today = macroToday();
-  const validDate = isMacroDate(date) && date <= today;
+  const router = useRouter();
+  const [adding, setAdding] = useState(false);
   const history = useDailyMacroHistory(supabase, 5);
-  const [selectedLog, setSelectedLog] = useState<DailyMacroLog | null>(null);
+  const [selectedLog, setSelectedLog] = useState<{ row: DailyMacroLog; edit?: boolean } | null>(null);
   const [notice, setNotice] = useState<"logged" | "deleted" | null>(null);
-  const [formRevision, setFormRevision] = useState(0);
 
   return (
     <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: colors.background }}>
-      <KeyboardFormScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, paddingBottom: 20, gap: 16 }}>
-        <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 28, fontWeight: "800" }}>Daily Macros</Text>
-        <View style={{ padding: 16, gap: 14, borderRadius: 18, backgroundColor: colors.surface }}>
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text style={{ color: colors.text, fontWeight: "700" }}>Date (YYYY-MM-DD)</Text>
-            <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setDate(today)}>
-              <Text style={{ color: colors.primary, fontWeight: "800" }}>Today</Text>
-            </Pressable>
-          </View>
-          <TextInput
-            accessibilityLabel="Date (YYYY-MM-DD)"
-            autoCapitalize="none"
-            autoCorrect={false}
-            maxLength={10}
-            placeholder="YYYY-MM-DD"
-            placeholderTextColor={colors.textMuted}
-            value={date}
-            onChangeText={setDate}
-            style={inputStyle(colors)}
-          />
-          {validDate ? <MacroForm key={`${date}:${formRevision}`} date={date} onSaved={() => {
-            Keyboard.dismiss();
-            history.refresh();
-            setNotice("logged");
-          }} /> : (
-            <Text style={{ color: colors.textMuted }}>Enter today or an earlier date.</Text>
-          )}
+      <ScrollView alwaysBounceVertical contentContainerStyle={{ padding: 16, paddingBottom: 20, gap: 16 }}
+        refreshControl={<RefreshControl refreshing={history.loading} onRefresh={history.refresh}
+          tintColor={colors.primary} colors={[colors.primary]} />}>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+          <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 28, fontWeight: "800" }}>Daily Macros</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Macro reports" onPress={() => router.push("/macro-reports")}
+            style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: 12, backgroundColor: colors.surfaceAlt }}>
+            <BarChart3 size={20} color={colors.text} />
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => setAdding(true)}
+            style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 14, borderRadius: 12, backgroundColor: colors.primaryFill }}>
+            <Text style={{ color: colors.textInverse, fontWeight: "800" }}>Add macros</Text>
+          </Pressable>
         </View>
         <View style={{ gap: 12 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 20, fontWeight: "800" }}>Macro History</Text>
-            <Pressable accessibilityRole="button" hitSlop={8} disabled={history.loading} onPress={history.refresh}>
-              <Text style={{ color: colors.primary, fontWeight: "800" }}>{history.error ? "Retry" : "Refresh"}</Text>
-            </Pressable>
-          </View>
+          <Text accessibilityRole="header" style={{ color: colors.text, fontSize: 20, fontWeight: "800" }}>Macro History</Text>
           {history.loading && <Text style={{ color: colors.textMuted }}>Loading history…</Text>}
-          {history.error ? <Text accessibilityRole="alert" style={{ color: colors.danger }}>{history.error}</Text> : null}
+          {history.error ? <Text accessibilityRole="alert" style={{ color: colors.danger }}>{history.error} Pull down to retry.</Text> : null}
           {!history.loading && !history.error && history.rows.length === 0 && (
             <Text style={{ color: colors.textMuted }}>No macro logs yet.</Text>
           )}
@@ -67,7 +48,7 @@ export default function MacrosScreen() {
               key={row.log_date}
               accessibilityRole="button"
               accessibilityHint="Opens this day's macro log"
-              onPress={() => setSelectedLog(row)}
+              onPress={() => setSelectedLog({ row })}
               style={{ padding: 16, gap: 10, borderRadius: 18, backgroundColor: colors.surface }}
             >
               <Text style={{ color: colors.text, fontSize: 16, fontWeight: "800" }}>{formatMacroDate(row.log_date)}</Text>
@@ -76,14 +57,22 @@ export default function MacrosScreen() {
           ))}
           <PaginationControls page={history.page} totalPages={history.totalPages} onPageChange={history.setPage} />
         </View>
-      </KeyboardFormScrollView>
+      </ScrollView>
+      {adding && <AddMacrosModal onClose={() => setAdding(false)} onEdit={(row) => {
+        setAdding(false);
+        setSelectedLog({ row, edit: true });
+      }} onSaved={() => {
+        setAdding(false);
+        history.refresh();
+        setNotice("logged");
+      }} />}
       {selectedLog && (
         <MacroLogModal
-          row={selectedLog}
+          row={selectedLog.row}
+          startInEditMode={selectedLog.edit}
           onClose={() => setSelectedLog(null)}
           onSaved={history.refreshPage}
           onDeleted={() => {
-            if (date === selectedLog.log_date) setFormRevision((value) => value + 1);
             setSelectedLog(null);
             history.refresh();
             setNotice("deleted");
@@ -113,12 +102,75 @@ function inputStyle(colors: ReturnType<typeof useTheme>["colors"]) {
   };
 }
 
-function MacroForm({ date, onSaved }: { date: string; onSaved: () => void }) {
+function AddMacrosModal({ onClose, onSaved, onEdit }: { onClose: () => void; onSaved: () => void; onEdit: (row: DailyMacroLog) => void }) {
+  const { colors } = useTheme();
+  const [date, setDate] = useState(macroToday);
+  const [saving, setSaving] = useState(false);
+  const [outcome, setOutcome] = useState<"saved" | DailyMacroLog | null>(null);
+  const today = macroToday();
+
+  function dismiss() {
+    if (saving) return;
+    Keyboard.dismiss();
+    onClose();
+  }
+
+  function complete(result: "saved" | DailyMacroLog) {
+    Keyboard.dismiss();
+    if (Platform.OS === "ios") setOutcome(result);
+    else if (result === "saved") onSaved();
+    else onEdit(result);
+  }
+
+  return (
+    <MacroSheet title="Add macros" visible={!outcome} onDismiss={() => {
+      if (outcome === "saved") onSaved();
+      else if (outcome) onEdit(outcome);
+    }}
+      onBack={dismiss} onClose={dismiss} busy={saving}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+        <Text style={{ color: colors.text, fontWeight: "700" }}>Date</Text>
+        <Pressable accessibilityRole="button" hitSlop={8} disabled={saving} onPress={() => setDate(today)}>
+          <Text style={{ color: colors.primary, fontWeight: "800" }}>Today</Text>
+        </Pressable>
+      </View>
+      <DateTimeField label="Macro log date" value={date} onChange={setDate} maximumDate={today} disabled={saving} hideLabel />
+      {isMacroDate(date) && date <= today ? (
+        <MacroForm key={date} date={date} onSaved={() => complete("saved")} onEdit={complete} setSaving={setSaving} />
+      ) : <Text style={{ color: colors.textMuted }}>Choose today or an earlier date.</Text>}
+    </MacroSheet>
+  );
+}
+
+function MacroForm({ date, onSaved, setSaving, onEdit }: {
+  date: string; onSaved: () => void; setSaving: (saving: boolean) => void; onEdit: (row: DailyMacroLog) => void;
+}) {
   const { colors } = useTheme();
   const log = useDailyMacros(supabase, date, onSaved);
 
   if (log.loading) return <Text style={{ color: colors.textMuted }}>Loading macros…</Text>;
+  const existingLog = log.existingLog;
+  if (log.existing) return (
+    <View style={{ gap: 10 }}>
+      <Text accessibilityLiveRegion="polite" style={{ color: colors.textMuted }}>{log.error || "Macros are already logged for this date."}</Text>
+      {existingLog && (
+        <View style={{ flexDirection: "row" }}>
+          <MacroModalAction label="Edit existing log" primary disabled={log.saving} onPress={() => onEdit(existingLog)} />
+        </View>
+      )}
+    </View>
+  );
   const disabled = log.saving || (log.ready && !log.canSave);
+
+  async function submit() {
+    if (disabled) return;
+    setSaving(true);
+    try {
+      await log.save();
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
     <>
@@ -131,21 +183,18 @@ function MacroForm({ date, onSaved }: { date: string; onSaved: () => void }) {
             placeholder="0"
             placeholderTextColor={colors.textMuted}
             value={log.draft[key]}
-            editable={!log.saving && !log.existing}
+            editable={!log.saving}
             onChangeText={(value) => log.edit(key, value)}
             style={inputStyle(colors)}
           />
         </View>
       ))}
       {log.error ? <Text accessibilityRole="alert" style={{ color: colors.danger }}>{log.error}</Text> : null}
-      {log.existing && !log.error ? (
-        <Text style={{ color: colors.textMuted }}>Already logged. Open the entry in Macro History to edit it.</Text>
-      ) : null}
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ disabled }}
         disabled={disabled}
-        onPress={log.ready ? () => void log.save() : log.reload}
+        onPress={log.ready ? () => void submit() : log.reload}
         style={{
           minHeight: 48,
           alignItems: "center",
@@ -176,14 +225,15 @@ function MacroValues({ row }: { row: DailyMacroLog }) {
   );
 }
 
-function MacroLogModal({ row, onClose, onSaved, onDeleted }: {
+function MacroLogModal({ row, onClose, onSaved, onDeleted, startInEditMode }: {
   row: DailyMacroLog;
+  startInEditMode?: boolean;
   onClose: () => void;
   onSaved: () => void;
   onDeleted: () => void;
 }) {
   const { colors } = useTheme();
-  const editor = useMacroLogEditor(supabase, row, onSaved, onDeleted);
+  const editor = useMacroLogEditor(supabase, row, onSaved, onDeleted, startInEditMode);
 
   function dismiss() {
     if (editor.saving || editor.deleting) return;
@@ -196,7 +246,57 @@ function MacroLogModal({ row, onClose, onSaved, onDeleted }: {
   }
 
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={dismiss}>
+    <MacroSheet title={formatMacroDate(row.log_date)} onBack={dismiss} onClose={onClose} busy={editor.saving || editor.deleting}>
+      {editor.editing ? macroFields.map(({ key, label, unit }) => (
+        <View key={key} style={{ gap: 6 }}>
+          <Text style={{ color: colors.text, fontWeight: "700" }}>{label} ({unit})</Text>
+          <TextInput
+            accessibilityLabel={`${label} (${unit})`}
+            style={inputStyle(colors)}
+            value={editor.draft[key]}
+            keyboardType="decimal-pad"
+            editable={!editor.saving}
+            onChangeText={(value) => editor.edit(key, value)}
+          />
+        </View>
+      )) : <MacroValues row={editor.row} />}
+      {editor.confirmingDelete && <Text style={{ color: colors.text }}>Delete this day’s macro log? This can’t be undone.</Text>}
+      {editor.error ? <Text accessibilityRole="alert" style={{ color: colors.danger }}>{editor.error}</Text> : null}
+      {editor.confirmingDelete ? (
+        <View style={{ flexDirection: "row", gap: 10 }}>
+          <MacroModalAction
+            label={editor.deleting ? "Deleting…" : "Delete log"}
+            danger
+            disabled={editor.deleting}
+            onPress={() => void editor.remove()}
+          />
+          <MacroModalAction label="Cancel" disabled={editor.deleting} onPress={dismiss} />
+        </View>
+      ) : <View style={{ flexDirection: "row", gap: 10 }}>
+        <MacroModalAction
+          label={editor.saving ? "Saving…" : editor.editing ? "Save" : "Update"}
+          icon={editor.editing ? undefined : Pencil}
+          primary
+          disabled={editor.saving}
+          onPress={editor.editing ? () => void editor.save() : editor.startEditing}
+        />
+        {editor.editing ? (
+          <MacroModalAction label="Cancel" disabled={editor.saving} onPress={dismiss} />
+        ) : (
+          <MacroModalAction label="Delete" icon={Trash2} danger disabled={false} onPress={() => editor.setDeleteConfirmation(true)} />
+        )}
+      </View>}
+    </MacroSheet>
+  );
+}
+
+function MacroSheet({ title, onBack, onClose, busy, children, visible = true, onDismiss }: {
+  title: string; onBack: () => void; onClose: () => void; busy: boolean; children: ReactNode;
+  visible?: boolean; onDismiss?: () => void;
+}) {
+  const { colors } = useTheme();
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onBack} onDismiss={onDismiss}>
       <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.55)" }}>
         <SafeAreaView style={{ flex: 1, justifyContent: "center", padding: 16 }}>
           <View
@@ -207,60 +307,22 @@ function MacroLogModal({ row, onClose, onSaved, onDeleted }: {
               borderWidth: 1, borderColor: colors.border,
             }}
           >
-            <KeyboardFormScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, gap: 14 }}>
+            <KeyboardFormScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ padding: 16, gap: 14 }}>
               <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
                 <Text accessibilityRole="header" style={{ flex: 1, color: colors.text, fontSize: 22, fontWeight: "800" }}>
-                  {formatMacroDate(row.log_date)}
+                  {title}
                 </Text>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Close"
-                  disabled={editor.saving || editor.deleting}
+                  disabled={busy}
                   onPress={onClose}
                   style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
                 >
                   <X size={22} color={colors.text} />
                 </Pressable>
               </View>
-              {editor.editing ? macroFields.map(({ key, label, unit }) => (
-                <View key={key} style={{ gap: 6 }}>
-                  <Text style={{ color: colors.text, fontWeight: "700" }}>{label} ({unit})</Text>
-                  <TextInput
-                    accessibilityLabel={`${label} (${unit})`}
-                    style={inputStyle(colors)}
-                    value={editor.draft[key]}
-                    keyboardType="decimal-pad"
-                    editable={!editor.saving}
-                    onChangeText={(value) => editor.edit(key, value)}
-                  />
-                </View>
-              )) : <MacroValues row={editor.row} />}
-              {editor.confirmingDelete && <Text style={{ color: colors.text }}>Delete this day’s macro log? This can’t be undone.</Text>}
-              {editor.error ? <Text accessibilityRole="alert" style={{ color: colors.danger }}>{editor.error}</Text> : null}
-              {editor.confirmingDelete ? (
-                <View style={{ flexDirection: "row", gap: 10 }}>
-                  <MacroModalAction
-                    label={editor.deleting ? "Deleting…" : "Delete log"}
-                    danger
-                    disabled={editor.deleting}
-                    onPress={() => void editor.remove()}
-                  />
-                  <MacroModalAction label="Cancel" disabled={editor.deleting} onPress={dismiss} />
-                </View>
-              ) : <View style={{ flexDirection: "row", gap: 10 }}>
-                <MacroModalAction
-                  label={editor.saving ? "Saving…" : editor.editing ? "Save" : "Update"}
-                  icon={editor.editing ? undefined : Pencil}
-                  primary
-                  disabled={editor.saving}
-                  onPress={editor.editing ? () => void editor.save() : editor.startEditing}
-                />
-                {editor.editing ? (
-                  <MacroModalAction label="Cancel" disabled={editor.saving} onPress={dismiss} />
-                ) : (
-                  <MacroModalAction label="Delete" icon={Trash2} danger disabled={false} onPress={() => editor.setDeleteConfirmation(true)} />
-                )}
-              </View>}
+              {children}
             </KeyboardFormScrollView>
           </View>
         </SafeAreaView>

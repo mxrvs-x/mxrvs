@@ -1,11 +1,9 @@
 import PaginationControls from "@/components/PaginationControls";
-import { isOnline } from "@/lib/offlineCardio";
-import { loadBodyWeightLogs } from "@/lib/offlineWeight";
-import { resolveOfflineUserId } from "@/lib/offlineUser";
-import { supabase } from "@/lib/supabase";
+import LogBodyWeightModal from "@/components/LogBodyWeightModal";
+import { loadBodyWeightLogs, type BodyWeightLogRecord } from "@/lib/offlineWeight";
 import { AppTheme, useTheme } from "@/lib/theme";
 import { useFocusEffect, useRouter } from "expo-router";
-import { X } from "lucide-react-native";
+import { Pencil, X } from "lucide-react-native";
 import { Fragment, useCallback, useMemo, useState } from "react";
 import {
   ActivityIndicator,
@@ -20,15 +18,6 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import Svg, { Circle, Line, Polyline, Text as SvgText } from "react-native-svg";
 
 const PAGE_SIZE = 10;
-
-type BodyWeightLog = {
-  id: string;
-  date: string;
-  logged_at: string | null;
-  weight_kg: number;
-  body_fat_percent: number | null;
-  created_at: string | null;
-};
 
 function n(value: number | null | undefined) {
   return Number(value || 0);
@@ -45,12 +34,12 @@ function formatDate(date: string) {
   });
 }
 
-function logTime(log: BodyWeightLog) {
+function logTime(log: BodyWeightLogRecord) {
   return new Date(log.logged_at || log.created_at || `${log.date}T00:00:00`);
 }
 
-function latestDailyLogs(logs: BodyWeightLog[]) {
-  const byDate = new Map<string, BodyWeightLog>();
+function latestDailyLogs(logs: BodyWeightLogRecord[]) {
+  const byDate = new Map<string, BodyWeightLogRecord>();
 
   logs.forEach((log) => {
     const existing = byDate.get(log.date);
@@ -72,8 +61,9 @@ export default function WeightReportsScreen() {
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [logs, setLogs] = useState<BodyWeightLog[]>([]);
+  const [logs, setLogs] = useState<BodyWeightLogRecord[]>([]);
   const [page, setPage] = useState(1);
+  const [editingLog, setEditingLog] = useState<BodyWeightLogRecord | null>(null);
 
   const dailyLogs = useMemo(() => latestDailyLogs(logs), [logs]);
   const descendingLogs = useMemo(() => [...dailyLogs].reverse(), [dailyLogs]);
@@ -116,51 +106,14 @@ export default function WeightReportsScreen() {
   async function loadReports(showLoader = false) {
     if (showLoader) setLoading(true);
 
-    const userId = await resolveOfflineUserId();
-
-    if (!userId) {
-      setLogs([]);
+    try {
+      setLogs(await loadBodyWeightLogs());
+    } catch (error) {
+      console.warn("Could not load weight reports:", error);
+    } finally {
       setLoading(false);
       setRefreshing(false);
-      return;
     }
-
-    const offlineCapableLogs = await loadBodyWeightLogs();
-
-    if (!(await isOnline())) {
-      setLogs(offlineCapableLogs as BodyWeightLog[]);
-      setLoading(false);
-      setRefreshing(false);
-      return;
-    }
-
-    const { data, error } = await supabase
-      .from("body_weight_logs")
-      .select("id, date, logged_at, weight_kg, body_fat_percent, created_at")
-      .eq("user_id", userId)
-      .order("date", { ascending: true })
-      .order("logged_at", { ascending: true });
-
-    if (error) {
-      console.log("Load weight reports error:", error);
-      setLogs(offlineCapableLogs as BodyWeightLog[]);
-      setLoading(false);
-      setRefreshing(false);
-      return;
-    }
-
-    const onlineLogs = (data || []) as BodyWeightLog[];
-    const onlineDates = new Set(onlineLogs.map((log) => log.date));
-    setLogs(
-      [
-        ...((offlineCapableLogs as BodyWeightLog[]).filter(
-          (log) => !onlineDates.has(log.date),
-        )),
-        ...onlineLogs,
-      ] as BodyWeightLog[],
-    );
-    setLoading(false);
-    setRefreshing(false);
   }
 
   useFocusEffect(
@@ -327,6 +280,7 @@ export default function WeightReportsScreen() {
                       ? `${formatNumber(n(log.body_fat_percent), "%")} body fat`
                       : "Body fat not logged"}
                   </Text>
+                  {log.offline && <Text style={{ color: theme.colors.textMuted }}>Pending sync</Text>}
                 </View>
                 <Text
                   style={{
@@ -337,6 +291,14 @@ export default function WeightReportsScreen() {
                 >
                   {formatNumber(n(log.weight_kg), " kg")}
                 </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Update weight for ${formatDate(log.date)}`}
+                  onPress={() => setEditingLog(log)}
+                  style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}
+                >
+                  <Pencil size={18} color={theme.colors.primary} />
+                </Pressable>
               </View>
             ))}
             <PaginationControls
@@ -347,6 +309,11 @@ export default function WeightReportsScreen() {
           </>
         )}
       </ScrollView>
+      {editingLog && <LogBodyWeightModal userId={editingLog.user_id} initialLog={editingLog}
+        onClose={() => setEditingLog(null)} onSaved={(log) => {
+          setLogs((current) => [log, ...current.filter((row) => row.id !== editingLog.id && row.id !== log.id)]);
+          setEditingLog(null);
+        }} />}
     </SafeAreaView>
   );
 }
@@ -356,7 +323,7 @@ function WeightChart({
   theme,
   width,
 }: {
-  logs: BodyWeightLog[];
+  logs: BodyWeightLogRecord[];
   theme: AppTheme;
   width: number;
 }) {

@@ -154,6 +154,7 @@ export default function WorkoutDetailsPage() {
       title: "Delete Workout?",
       text: "This permanently deletes the workout and all of its logged sets.",
       confirmButtonText: "Delete Workout",
+      destructive: true,
       icon: "warning",
     });
     if (!confirmed) return;

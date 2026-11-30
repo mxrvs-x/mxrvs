@@ -107,6 +107,7 @@ export default function CardioDetailsPage() {
       title: "Delete Cardio Session?",
       text: "This permanently deletes this cardio session.",
       confirmButtonText: "Delete Session",
+      destructive: true,
       icon: "warning",
     });
     if (!confirmed) return;

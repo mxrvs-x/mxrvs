@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { useEffect, useState } from "react";
 import type { SleepLog } from "./sleep";
 
-export function useSleepLogs(client: SupabaseClient, page: number, size: number, day = "") {
+export function useSleepLogs(client: SupabaseClient, page: number, size: number, day = "", enabled = true) {
   const [revision, setRevision] = useState(0);
   const request = `${page}:${size}:${day}:${revision}`;
   const [result, setResult] = useState<{
@@ -10,6 +10,7 @@ export function useSleepLogs(client: SupabaseClient, page: number, size: number,
   } | null>(null);
 
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     async function load() {
       try {
@@ -38,13 +39,13 @@ export function useSleepLogs(client: SupabaseClient, page: number, size: number,
     }
     void load();
     return () => controller.abort();
-  }, [client, day, page, request, size]);
+  }, [client, day, enabled, page, request, size]);
 
-  const current = result?.request === request ? result : null;
+  const current = enabled && result?.request === request ? result : null;
   return {
     rows: current?.rows ?? [],
     count: current?.count ?? 0,
-    loading: !current,
+    loading: enabled && !current,
     error: current?.error ?? "",
     refresh: () => setRevision((value) => value + 1),
   };

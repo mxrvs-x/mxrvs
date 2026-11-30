@@ -48,14 +48,21 @@ export async function appConfirm({
   text,
   confirmButtonText = "Confirm",
   icon = "warning",
+  destructive = false,
 }: {
   title: string;
   text: string;
   confirmButtonText?: string;
   icon?: AlertType;
+  destructive?: boolean;
 }) {
+  const options = sharedOptions();
   const result = await Swal.fire({
-    ...sharedOptions(),
+    ...options,
+    ...(destructive && {
+      confirmButtonColor: "var(--delete-action-fill)",
+      customClass: { ...options.customClass, confirmButton: "mxrvs-alert-confirm mxrvs-alert-destructive" },
+    }),
     title,
     text,
     icon,

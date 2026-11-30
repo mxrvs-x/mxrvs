@@ -1,9 +1,10 @@
 import { createClient } from "@supabase/supabase-js";
-import { assistantSystemPrompt } from "../../../lib/assistantContext";
+import { assistantLocalDate, assistantSystemPrompt } from "../../../lib/assistantContext";
 import { recordsTool, retrieveFitnessRecords } from "../../../lib/assistantRecords";
 import {
   CHAT_CONTEXT_LIMIT, CHAT_PROMPT_LIMIT, CHAT_REPLY_LIMIT, type ChatMessage,
 } from "../../../../mobile/lib/assistantChat";
+import { PHASE_COLUMNS, type FitnessPhase } from "../../../../mobile/lib/fitnessPhases";
 
 const MAX_BODY_BYTES = 256 * 1024;
 
@@ -88,7 +89,19 @@ export async function POST(request: Request) {
   if (!messages) return reply({ error: "The conversation contains an invalid message." }, 400);
 
   try {
-    const systemPrompt = assistantSystemPrompt(process.env.AI_ASSISTANT_PROFILE, deviceTimeZone);
+    const profileSource = process.env.AI_ASSISTANT_PROFILE;
+    const now = new Date();
+    const date = assistantLocalDate(profileSource, deviceTimeZone, now);
+    let phase: FitnessPhase | "unavailable" | undefined;
+    try {
+      const { data, error } = await client.from("fitness_phases").select(PHASE_COLUMNS)
+        .eq("user_id", owner).lte("start_date", date).order("start_date", { ascending: false })
+        .limit(1).maybeSingle().overrideTypes<FitnessPhase>();
+      phase = error ? "unavailable" : data ?? undefined;
+    } catch {
+      phase = "unavailable";
+    }
+    const systemPrompt = assistantSystemPrompt(profileSource, deviceTimeZone, now, phase);
     const history: unknown[] = [{ role: "system", content: systemPrompt }, ...messages];
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(38_000)]);
     const requestCompletion = (toolChoice: "auto" | "none", retry = false) => fetch("https://api.groq.com/openai/v1/chat/completions", {

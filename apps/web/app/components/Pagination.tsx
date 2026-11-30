@@ -6,15 +6,17 @@ export default function Pagination({
   page,
   totalPages,
   onPageChange,
+  label = "History pages",
 }: {
   page: number;
   totalPages: number;
   onPageChange: (page: number) => void;
+  label?: string;
 }) {
   if (totalPages <= 1) return null;
 
   return (
-    <nav className="pagination" aria-label="History pages">
+    <nav className="pagination" aria-label={label}>
       <button
         aria-label="Previous page"
         className="icon-button"

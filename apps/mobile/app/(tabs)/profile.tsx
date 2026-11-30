@@ -1,25 +1,22 @@
 import { KeyboardFormScrollView } from "@/components/KeyboardForm";
 import AccountSettings from "@/components/AccountSettings";
+import FitnessPhases from "@/components/FitnessPhases";
 import EditHeightModal, { HeightForm } from "@/components/EditHeightModal";
-import LogBodyWeightModal, {
-  BodyWeightLogForm,
-} from "@/components/LogBodyWeightModal";
+import LogBodyWeightModal from "@/components/LogBodyWeightModal";
 import ThemedAlert from "@/components/ThemedAlert";
 import { SAVED_EMAIL_KEY } from "@/lib/authRecovery";
+import { toLocalDateKey } from "@/lib/dates";
 import { refreshDailyActivity } from "@/lib/dailyActivity";
-import { cacheOfflineBodyWeightKg, isOnline } from "@/lib/offlineCardio";
+import { isOnline } from "@/lib/offlineCardio";
 import { cacheOfflineUser, resolveOfflineUserId } from "@/lib/offlineUser";
 import {
   cacheBodyStats,
-  cacheBodyWeightForWidget,
   loadBodyWeightLogs,
   loadOfflineProfileFallback,
-  logBodyWeightOffline,
-  syncOfflineBodyWeightLogs,
+  type BodyWeightLogRecord,
 } from "@/lib/offlineWeight";
 import { supabase } from "@/lib/supabase";
 import { AppTheme, useTheme } from "@/lib/theme";
-import { recordReminderLogChange, refreshLogReminders } from "@/lib/logReminders";
 import { useFocusEffect, useRouter } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 import { BarChart3, Ruler, Scale, UserRound } from "lucide-react-native";
@@ -43,16 +40,6 @@ type BodyStats = {
   updated_at?: string | null;
 };
 
-type BodyWeightLog = {
-  id: string;
-  user_id: string;
-  date: string;
-  logged_at: string | null;
-  weight_kg: number;
-  body_fat_percent: number | null;
-  created_at: string;
-};
-
 type UserDetails = {
   id: string;
   email: string;
@@ -64,14 +51,6 @@ async function cacheConfirmedEmail(userId: string, previous: string, email: stri
   if (previous && (await SecureStore.getItemAsync(SAVED_EMAIL_KEY)) === previous) {
     await SecureStore.setItemAsync(SAVED_EMAIL_KEY, email);
   }
-}
-
-function localDateString(date: Date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-
-  return `${year}-${month}-${day}`;
 }
 
 function formatLogDate(value?: string | null) {
@@ -101,14 +80,12 @@ export default function ProfileScreen() {
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [savingWeightLog, setSavingWeightLog] = useState(false);
   const [savingHeight, setSavingHeight] = useState(false);
-  const savingWeightLogRef = useRef(false);
   const savingHeightRef = useRef(false);
-  const [logWeightVisible, setLogWeightVisible] = useState(false);
+  const [weightEditor, setWeightEditor] = useState<{ row?: BodyWeightLogRecord } | null>(null);
   const [editHeightVisible, setEditHeightVisible] = useState(false);
   const [bodyStats, setBodyStats] = useState<BodyStats | null>(null);
-  const [bodyWeightLog, setBodyWeightLog] = useState<BodyWeightLog | null>(
+  const [bodyWeightLog, setBodyWeightLog] = useState<BodyWeightLogRecord | null>(
     null,
   );
   const [userDetails, setUserDetails] = useState<UserDetails | null>(null);
@@ -151,54 +128,17 @@ export default function ProfileScreen() {
         "mxrvs athlete",
     });
 
-    if (!online) {
-      const logs = await loadBodyWeightLogs();
-      setBodyStats(fallback.stats as BodyStats | null);
-      setBodyWeightLog(
-        ((logs[0] || fallback.latestWeightLog) as BodyWeightLog | null) || null,
-      );
-      setLoading(false);
-      setRefreshing(false);
-      return;
-    }
-
-    await syncOfflineBodyWeightLogs();
-
-    const [latestBodyStats, latestWeightLog] = await Promise.all([
-      supabase
-        .from("body_stats")
-        .select("*")
-        .eq("user_id", userId)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle(),
-      supabase
-        .from("body_weight_logs")
-        .select("*")
-        .eq("user_id", userId)
-        .order("logged_at", { ascending: false })
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle(),
+    const [stats, weightLogs] = await Promise.all([
+      online ? supabase.from("body_stats").select("*").eq("user_id", userId)
+        .order("created_at", { ascending: false }).limit(1).maybeSingle() : null,
+      loadBodyWeightLogs(),
     ]);
-
-    if (latestBodyStats.error) {
-      console.log("Load body stats error:", latestBodyStats.error);
-    }
-    if (latestWeightLog.error) {
-      console.log("Load body weight log error:", latestWeightLog.error);
-    }
-
-    const weightLog = (latestWeightLog.data || null) as BodyWeightLog | null;
-    const stats = (latestBodyStats.data || null) as BodyStats | null;
-    setBodyStats(stats);
-    setBodyWeightLog(weightLog);
-    await cacheBodyStats(stats);
-
-    if (weightLog?.weight_kg) {
-      await cacheBodyWeightForWidget(weightLog);
-      await refreshDailyActivity();
-    }
+    const nextStats = (stats?.data ?? fallback.stats) as BodyStats | null;
+    const latest = weightLogs[0] ?? (fallback.latestWeightLog?.user_id === userId ? fallback.latestWeightLog : null);
+    setBodyStats(nextStats);
+    setBodyWeightLog(latest);
+    await cacheBodyStats(nextStats);
+    if (latest) await refreshDailyActivity().catch(() => {});
 
     setLoading(false);
     setRefreshing(false);
@@ -236,116 +176,10 @@ export default function ProfileScreen() {
     await refreshAccountEmail().catch(() => {});
   }
 
-  function getInitialWeightLogForm(): BodyWeightLogForm {
-    const now = new Date();
-
-    return {
-      date: localDateString(now),
-      logged_at: now.toISOString(),
-      weight_kg: bodyWeightLog?.weight_kg
-        ? String(bodyWeightLog.weight_kg)
-        : "",
-      body_fat_percent: bodyWeightLog?.body_fat_percent != null
-        ? String(bodyWeightLog.body_fat_percent)
-        : "",
-    };
-  }
-
   function getInitialHeightForm(): HeightForm {
     return {
       height_cm: bodyStats?.height_cm ? String(bodyStats.height_cm) : "",
     };
-  }
-
-  async function logBodyWeight(form: BodyWeightLogForm) {
-    if (savingWeightLogRef.current) return;
-
-    savingWeightLogRef.current = true;
-    const userId = await resolveOfflineUserId();
-
-    if (!userId) {
-      savingWeightLogRef.current = false;
-      showAlert("Error", "No authenticated user found.", true);
-      return;
-    }
-
-    const weightKg = Number(form.weight_kg);
-    const bodyFatPercent = form.body_fat_percent.trim()
-      ? Number(form.body_fat_percent)
-      : null;
-
-    if (!Number.isFinite(weightKg) || weightKg <= 0) {
-      savingWeightLogRef.current = false;
-      showAlert("Required", "Please enter a valid body weight.");
-      return;
-    }
-
-    if (
-      bodyFatPercent !== null &&
-      (!Number.isFinite(bodyFatPercent) ||
-        bodyFatPercent < 0 ||
-        bodyFatPercent > 100)
-    ) {
-      savingWeightLogRef.current = false;
-      showAlert("Invalid Body Fat", "Body fat must be between 0 and 100.", true);
-      return;
-    }
-
-    try {
-      setSavingWeightLog(true);
-      const loggedAt = form.logged_at ? new Date(form.logged_at) : new Date();
-
-      const payload = {
-        user_id: userId,
-        date: localDateString(loggedAt),
-        logged_at: loggedAt.toISOString(),
-        weight_kg: weightKg,
-        body_fat_percent: bodyFatPercent,
-      };
-
-      if (!(await isOnline())) {
-        const nextLog = await logBodyWeightOffline(payload);
-        setBodyWeightLog(nextLog as BodyWeightLog);
-        void refreshLogReminders("weight");
-        await cacheOfflineBodyWeightKg(Number(nextLog.weight_kg));
-        await refreshDailyActivity();
-        setLogWeightVisible(false);
-        showAlert("Saved Offline", "Your weight will sync when you are online.");
-        return;
-      }
-
-      const { data, error } = await supabase
-        .from("body_weight_logs")
-        .insert(payload)
-        .select("*")
-        .single();
-
-      if (error) {
-        console.log("Log body weight upload error:", error);
-        const nextLog = await logBodyWeightOffline(payload);
-        setBodyWeightLog(nextLog as BodyWeightLog);
-        void refreshLogReminders("weight");
-        await cacheOfflineBodyWeightKg(Number(nextLog.weight_kg));
-        await refreshDailyActivity();
-        setLogWeightVisible(false);
-        showAlert("Saved Offline", "Your weight will sync when you are online.");
-        return;
-      }
-
-      const nextLog = data as BodyWeightLog;
-      setBodyWeightLog(nextLog);
-      void recordReminderLogChange(userId, "weight", { added: payload.date });
-      await cacheBodyWeightForWidget(nextLog);
-      await refreshDailyActivity();
-      setLogWeightVisible(false);
-      showAlert("Logged", "Your weight is saved for cardio estimates.");
-    } catch (error) {
-      console.log("Log body weight error:", error);
-      showAlert("Error", "Something went wrong while logging weight.", true);
-    } finally {
-      savingWeightLogRef.current = false;
-      setSavingWeightLog(false);
-    }
   }
 
   async function updateHeight(form: HeightForm) {
@@ -441,13 +275,15 @@ export default function ProfileScreen() {
       edges={["top", "bottom"]}
       style={{ flex: 1, backgroundColor: theme.colors.background }}
     >
-      <LogBodyWeightModal
-        visible={logWeightVisible}
-        saving={savingWeightLog}
-        initialLog={getInitialWeightLogForm()}
-        onClose={() => setLogWeightVisible(false)}
-        onSave={logBodyWeight}
-      />
+      {weightEditor && userDetails && (
+        <LogBodyWeightModal userId={userDetails.id} initialLog={weightEditor.row} latestWeight={bodyWeightLog?.weight_kg}
+          onClose={() => setWeightEditor(null)} onSaved={(log, edited) => {
+            setBodyWeightLog((previous) => !previous || previous.id === log.id || Date.parse(previous.logged_at) <= Date.parse(log.logged_at) ? log : previous);
+            setWeightEditor(null);
+            showAlert(log.offline ? "Saved Offline" : edited ? "Weight Updated" : "Logged",
+              log.offline ? "Your weight will sync when you are online." : "Your weight log was saved.");
+          }} />
+      )}
 
       <EditHeightModal
         visible={editHeightVisible}
@@ -505,10 +341,7 @@ export default function ProfileScreen() {
         </View>
 
         {userDetails && (
-          <AccountSettings key={userDetails.id} email={userDetails.email} onEmailChanged={(email) => {
-            setUserDetails((current) => current?.id === userDetails.id ? { ...current, email } : current);
-            void cacheConfirmedEmail(userDetails.id, userDetails.email, email).catch(() => {});
-          }} />
+          <FitnessPhases key={userDetails.id} weight={bodyWeightLog?.weight_kg} height={bodyStats?.height_cm} />
         )}
 
         <Text
@@ -591,9 +424,9 @@ export default function ProfileScreen() {
             <ActionButton
               theme={theme}
               icon={<Scale size={17} color={theme.colors.textInverse} />}
-              label="Log Weight"
+              label={bodyWeightLog?.date === toLocalDateKey() ? "Update Weight" : "Log Weight"}
               primary
-              onPress={() => setLogWeightVisible(true)}
+              onPress={() => setWeightEditor({ row: bodyWeightLog?.date === toLocalDateKey() ? bodyWeightLog : undefined })}
             />
             <ActionButton
               theme={theme}
@@ -603,6 +436,12 @@ export default function ProfileScreen() {
             />
           </View>
         </View>
+        {userDetails && (
+          <AccountSettings key={userDetails.id} email={userDetails.email} onEmailChanged={(email) => {
+            setUserDetails((current) => current?.id === userDetails.id ? { ...current, email } : current);
+            void cacheConfirmedEmail(userDetails.id, userDetails.email, email).catch(() => {});
+          }} />
+        )}
       </KeyboardFormScrollView>
 
       {alert}

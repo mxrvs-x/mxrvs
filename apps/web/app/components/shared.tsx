@@ -500,7 +500,7 @@ export function Modal({
   );
 }
 
-export function useChartOptions(): ChartOptions<"bar" | "line"> {
+export function useChartOptions() {
   const [themeVersion, setThemeVersion] = useState(0);
 
   useEffect(() => {
@@ -521,7 +521,7 @@ export function useChartOptions(): ChartOptions<"bar" | "line"> {
       x: { ticks: { color: cssVar("--text-muted") }, grid: { color: "transparent" } },
       y: { ticks: { color: cssVar("--text-muted") }, grid: { color: cssVar("--border") } },
     },
-  };
+  } satisfies ChartOptions<"bar" | "line">;
 }
 
 function cssVar(name: string) {

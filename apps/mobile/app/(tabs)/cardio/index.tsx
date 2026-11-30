@@ -16,8 +16,9 @@ import {
   syncOfflineCardioSessions,
 } from "@/lib/offlineCardio";
 import { supabase } from "@/lib/supabase";
+import { useOverallActivityHistory } from "@/lib/useOverallActivityHistory";
 import NetInfo from "@react-native-community/netinfo";
-import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import {
   useCallback,
   useMemo,
@@ -57,6 +58,10 @@ export default function CardioHome() {
   const router = useRouter();
   const { view } = useLocalSearchParams<{ view?: string }>();
   const daily = view === "daily";
+  const focused = useIsFocused();
+  const [dailyPage, setDailyPage] = useState(1);
+  const [refreshingDaily, setRefreshingDaily] = useState(false);
+  const dailyHistory = useOverallActivityHistory(supabase, dailyPage, daily && focused);
   const dailyActivity = useSyncExternalStore(
     subscribeDailyActivity,
     getDailyActivitySnapshot,
@@ -156,6 +161,19 @@ export default function CardioHome() {
     await loadSessions(false);
   }
 
+  async function refreshDailyView() {
+    if (refreshingDaily || dailyHistory.loading) return;
+    setRefreshingDaily(true);
+    dailyHistory.refresh();
+    try {
+      await refreshDailyActivity();
+    } catch (error) {
+      console.warn("Could not refresh today's activity:", error);
+    } finally {
+      setRefreshingDaily(false);
+    }
+  }
+
   const weekly = useMemo(() => {
     return {
       sessions: weeklySessions.length,
@@ -241,7 +259,13 @@ export default function CardioHome() {
         key={daily ? "daily" : "sessions"}
         style={{ flex: 1 }}
         contentContainerStyle={styles.content}
-        refreshControl={daily ? undefined : <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+        alwaysBounceVertical
+        refreshControl={<RefreshControl
+          refreshing={daily ? refreshingDaily || dailyHistory.loading : refreshing}
+          onRefresh={daily ? refreshDailyView : onRefresh}
+          tintColor={theme.colors.primary}
+          colors={[theme.colors.primary]}
+        />}
       >
         {daily ? (
           <>
@@ -336,7 +360,7 @@ export default function CardioHome() {
                 </>
               )}
             </View>
-            <DailyActivityHistory />
+            <DailyActivityHistory history={dailyHistory} page={dailyPage} onPageChange={setDailyPage} />
           </>
         ) : loading ? (
           <ActivityIndicator style={{ marginTop: 24 }} color={theme.colors.primary} />

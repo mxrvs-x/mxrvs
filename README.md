@@ -56,3 +56,5 @@ AI_ASSISTANT_PROFILE='{"timeZone":"Asia/Manila","weekStartsOn":"sunday"}'
 ```
 
 Add any current text fields that apply, such as `goal`, `phase`, `trainingExperience`, `equipment`, `trainingPreferences`, `foodPreferences`, `foodBudget`, or `schedule`. The optional `nutritionTargets` object accepts daily numbers for `calories`, `proteinGrams`, `carbGrams`, and `fatGrams`. The profile is sent to Groq with the chat. Update it when your goals or targets change. If you leave the profile empty, the assistant uses the device time zone, Sunday-start calendar weeks, and whatever relevant facts you share or have logged.
+
+Manage cutting, bulking, or maintenance under **Profile → Fitness phase** on web or mobile. The latest phase that has started takes precedence over the environment profile's phase and nutrition targets. The target end date is a planning milestone. Apply the fitness phases migration before deploying.

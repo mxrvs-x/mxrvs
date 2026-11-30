@@ -2,10 +2,18 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { useEffect, useRef, useState } from "react";
 import { emptyMacros, macroFields, parseMacros, type DailyMacroLog, type MacroDraft } from "./dailyMacros";
 
+const MACRO_COLUMNS = "log_date, calories, protein_g, carbs_g, fat_g";
+
+function findMacroLog(client: SupabaseClient, userId: string, date: string) {
+  return client.from("daily_macro_logs").select(MACRO_COLUMNS)
+    .eq("user_id", userId).eq("log_date", date).maybeSingle();
+}
+
 export function useDailyMacros(client: SupabaseClient, date: string, onSaved: () => void) {
   const [draft, setDraft] = useState<MacroDraft>(emptyMacros);
   const [userId, setUserId] = useState<string | null>(null);
   const [existing, setExisting] = useState(false);
+  const [existingLog, setExistingLog] = useState<DailyMacroLog | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -19,15 +27,11 @@ export function useDailyMacros(client: SupabaseClient, date: string, onSaved: ()
       try {
         const { data, error: authError } = await client.auth.getUser();
         if (authError || !data.user) throw authError ?? new Error("No user");
-        const { data: row, error: loadError } = await client
-          .from("daily_macro_logs")
-          .select("log_date")
-          .eq("user_id", data.user.id)
-          .eq("log_date", date)
-          .maybeSingle();
+        const { data: row, error: loadError } = await findMacroLog(client, data.user.id, date);
         if (loadError) throw loadError;
         if (!active) return;
         setExisting(Boolean(row));
+        setExistingLog(row);
         setUserId(data.user.id);
       } catch (error) {
         if (!active) return;
@@ -63,7 +67,12 @@ export function useDailyMacros(client: SupabaseClient, date: string, onSaved: ()
       });
       if (saveError?.code === "23505") {
         setExisting(true);
-        setError("Macros are already logged for this date. Open the entry in Macro History to edit it.");
+        const { data: row } = await findMacroLog(client, userId, date).then(
+          (result) => result,
+          () => ({ data: null }),
+        );
+        setExistingLog(row);
+        if (!row) setError("Macros are already logged for this date. Open the entry from Macro History to edit it.");
         return;
       }
       if (saveError) throw saveError;
@@ -79,7 +88,7 @@ export function useDailyMacros(client: SupabaseClient, date: string, onSaved: ()
   }
 
   return {
-    draft, loading, saving, error, canSave, existing, ready: Boolean(userId),
+    draft, loading, saving, error, canSave, existing, existingLog, ready: Boolean(userId),
     edit(key: keyof MacroDraft, value: string) {
       setDraft((current) => ({ ...current, [key]: value }));
       setError("");
@@ -171,10 +180,11 @@ export function useMacroLogEditor(
   row: DailyMacroLog,
   onSaved: () => void,
   onDeleted: () => void,
+  startInEditMode = false,
 ) {
   const [savedRow, setSavedRow] = useState(row);
   const [draft, setDraft] = useState(() => draftFromLog(row));
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(startInEditMode);
   const [saving, setSaving] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);

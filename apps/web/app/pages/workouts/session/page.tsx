@@ -321,6 +321,7 @@ export default function WorkoutSessionPage() {
           ? `This removes ${exercise.name} and its ${exerciseSetCount} logged set${exerciseSetCount === 1 ? "" : "s"} from this session.`
           : `This removes ${exercise.name} from this session.`,
       confirmButtonText: "Remove Exercise",
+      destructive: true,
       icon: "warning",
     });
     if (!confirmed) return;
@@ -718,7 +719,7 @@ export default function WorkoutSessionPage() {
                     {started ? (
                       <button
                         aria-label={`Remove ${exercise.name} from session`}
-                        className="icon-button"
+                        className="icon-button danger"
                         onClick={() => void removeExerciseFromSession(exercise)}
                         title="Remove exercise from session"
                         type="button"
@@ -766,7 +767,7 @@ export default function WorkoutSessionPage() {
                     </p>
                   </div>
                   <button
-                    className="icon-button"
+                    className="icon-button danger"
                     onClick={() =>
                       setSets((current) =>
                         current.filter((item) => item.id !== set.id),

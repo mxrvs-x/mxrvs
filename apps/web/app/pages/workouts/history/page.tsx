@@ -3,11 +3,12 @@
 import Link from "next/link";
 import { Play, Settings } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import ReportTabs from "@/app/components/ReportTabs";
+import RecordsTable from "@/app/components/RecordsTable";
+import RecordDateFilter from "@/app/components/RecordDateFilter";
 import Pagination from "@/app/components/Pagination";
 import {
-  ActivityCalendar,
   emptyWorkouts,
-  FormattedNotes,
   formatDate,
   formatWorkoutType,
   MiniStat,
@@ -49,13 +50,6 @@ export default function WorkoutHistoryPage() {
       active = false;
     };
   }, []);
-
-  const activeDates = useMemo(() => {
-    return workouts.reduce<Record<string, number>>((acc, workout) => {
-      acc[workout.workout_date] = (acc[workout.workout_date] || 0) + 1;
-      return acc;
-    }, {});
-  }, [workouts]);
 
   const filteredWorkouts = useMemo(() => {
     const sorted = [...workouts].sort((a, b) => {
@@ -103,10 +97,6 @@ export default function WorkoutHistoryPage() {
     exerciseRecords[0] ||
     null;
 
-  useEffect(() => {
-    setPage(1);
-  }, [selectedDate]);
-
   return (
     <div className="page">
       <header className="page-header">
@@ -136,24 +126,7 @@ export default function WorkoutHistoryPage() {
         </div>
       </header>
 
-      <section className="grid two-col">
-        <div className="stack">
-          <ActivityCalendar
-            activeDates={activeDates}
-            marker="W"
-            selectedDate={selectedDate}
-            onSelectDate={(date) =>
-              setSelectedDate((current) => (current === date ? null : date))
-            }
-          >
-            {selectedDate ? (
-              <p className="muted">
-                {activeDates[selectedDate] || 0} sessions on{" "}
-                {formatDate(selectedDate)}
-              </p>
-            ) : null}
-          </ActivityCalendar>
-
+      <ReportTabs reports={(
           <div className="card">
             <div className="row between">
               <h2>Progress Reports</h2>
@@ -212,61 +185,28 @@ export default function WorkoutHistoryPage() {
               </div>
             ) : null}
           </div>
-        </div>
-
-        <div className="stack log-panel">
-          <div className="row between">
-            <h2>{selectedDate ? "Selected Date" : "All Workouts"}</h2>
-            <strong className="muted">{filteredWorkouts.length}</strong>
+      )} records={(
+        <section className="card stack">
+          <div className="row between wrap">
+            <h2>Workout sessions <span className="muted record-count">({filteredWorkouts.length})</span></h2>
+            <RecordDateFilter date={selectedDate ?? ""} onChange={(date) => { setSelectedDate(date || null); setPage(1); }} />
           </div>
-
-          <div className="stack log-scroll">
-            {filteredWorkouts.length === 0 ? (
-              <div className="card">
-                <p className="muted">
-                  {selectedDate
-                    ? "No workout sessions on this date."
-                    : "No workout sessions yet."}
-                </p>
-              </div>
-            ) : null}
-
-            {paginatedWorkouts.map((workout) => (
-              <Link
-                className="list-item stack"
-                href={`/pages/workouts/${workout.id}`}
-                key={workout.id}
-              >
-                <div className="row between">
-                  <div>
-                    <h3>{formatWorkoutType(workout.workout_type)}</h3>
-                    <p className="muted">
-                      {formatDate(workout.workout_date)}
-                    </p>
-                  </div>
-                </div>
-                <FormattedNotes notes={workout.notes} fallback="Workout session" />
-                <div className="row wrap">
-                  <MiniStat
-                    label="Duration"
-                    value={`${workout.duration_minutes || 0} min`}
-                  />
-                  <MiniStat label="Sets" value={`${workout.sets.length}`} />
-                  <MiniStat
-                    label="Volume"
-                    value={`${totalVolume(workout).toLocaleString()} kg`}
-                  />
-                </div>
-              </Link>
-            ))}
-          </div>
-          <Pagination
-            page={page}
-            totalPages={totalPages}
-            onPageChange={setPage}
-          />
-        </div>
-      </section>
+          {filteredWorkouts.length === 0 ? <p className="muted">{selectedDate ? "No workout sessions on this date." : "No workout sessions yet."}</p> : (
+            <RecordsTable label="Workout sessions" columns={["Date", "Workout", "Duration", "Sets", "Volume"]}>
+              {paginatedWorkouts.map((workout) => (
+                <tr key={workout.id}>
+                  <td>{formatDate(workout.workout_date)}</td>
+                  <th scope="row"><Link href={`/pages/workouts/${workout.id}`}>{formatWorkoutType(workout.workout_type)}</Link></th>
+                  <td>{workout.duration_minutes || 0} min</td>
+                  <td>{workout.sets.length}</td>
+                  <td>{totalVolume(workout).toLocaleString()} kg</td>
+                </tr>
+              ))}
+            </RecordsTable>
+          )}
+          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+        </section>
+      )} />
     </div>
   );
 }
