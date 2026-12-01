@@ -4,6 +4,7 @@ import * as Notifications from "expo-notifications";
 import { getCachedCreatineLogs, getOfflineCreatineLogs } from "@/lib/creatine";
 import { getCachedBodyWeightLogs, getOfflineBodyWeightLogs } from "@/lib/offlineWeight";
 import { supabase } from "@/lib/supabase";
+import { recordedSleepEntry } from "@/lib/sleepRecording";
 import {
   configureLogReminders, getLastLogReminderUser, recordReminderLogChange, refreshLogReminders, setLogReminderUser,
 } from "@/lib/logReminders";
@@ -16,8 +17,10 @@ jest.mock("expo-notifications", () => ({
   AndroidImportance: { HIGH: 4 },
   SchedulableTriggerInputTypes: { DATE: "date", DAILY: "daily" },
   cancelScheduledNotificationAsync: jest.fn(),
+  dismissNotificationAsync: jest.fn(),
   getAllScheduledNotificationsAsync: jest.fn(),
   getPermissionsAsync: jest.fn(),
+  getPresentedNotificationsAsync: jest.fn(),
   scheduleNotificationAsync: jest.fn(),
   setNotificationChannelAsync: jest.fn(),
   setNotificationHandler: jest.fn(),
@@ -63,6 +66,7 @@ beforeEach(async () => {
   Object.keys(remoteRows).forEach((key) => delete remoteRows[key]);
   goOnline(false);
   getPermissions.mockResolvedValue({ granted: true });
+  (Notifications.getPresentedNotificationsAsync as jest.Mock).mockResolvedValue([]);
   (Notifications.getAllScheduledNotificationsAsync as jest.Mock).mockImplementation(async () => [...pending.values()]);
   schedule.mockImplementation(async (request: Notifications.NotificationRequestInput) => {
     pending.set(request.identifier!, request);
@@ -97,9 +101,8 @@ test("configures foreground delivery and schedules the requested local hours whi
   expect(todayHours("sleep")).toEqual([9, 21]);
   expect(todayHours("weight")).toEqual([7, 20]);
   expect(todayHours("creatine")).toEqual([9, 21]);
-  expect([...pending.values()].find(({ content }) => content.data?.screen === "macros")?.trigger)
-    .toMatchObject({ type: "daily", hour: 21, minute: 0 });
-  expect(pending.size).toBe(43);
+  expect(todayHours("macros")).toEqual([21]);
+  expect(pending.size).toBe(49);
 });
 
 test("reconnection preserves pending alarms without replaying delivered or missed reminders", async () => {
@@ -123,12 +126,17 @@ test("reconnection preserves pending alarms without replaying delivered or misse
   expect(todayHours("creatine")).toEqual([9, 21]);
 });
 
-test("today's sleep save cancels the second reminder offline and deletion restores the future slot", async () => {
+test("an overnight sleep log cancels reminders on its wake date and deletion restores the future slot", async () => {
   await setLogReminderUser("user-1");
   const nine = new Date(2026, 10, 22, 9).getTime();
   pending.delete("mxrvs:user-1:sleep:" + nine);
   jest.setSystemTime(new Date(2026, 10, 22, 10));
-  await recordReminderLogChange("user-1", "sleep", { added: today });
+  const overnight = recordedSleepEntry({
+    startedAt: "2026-11-21T23:00:00Z", finishedAt: "2026-11-22T07:00:00Z",
+    zone: "UTC", awakenings: [], awakeSince: null,
+  });
+  expect(overnight?.log_date).toBe(today);
+  await recordReminderLogChange("user-1", "sleep", { added: overnight?.log_date });
   expect(todayHours("sleep")).toEqual([]);
   expect([...pending.values()].some(({ content }) => content.data?.screen === "macros")).toBe(true);
 
@@ -170,7 +178,7 @@ test("opening the app the next day extends the schedule without a catch-up notif
   schedule.mockClear();
   await refreshLogReminders();
 
-  expect(schedule).toHaveBeenCalledTimes(6);
+  expect(schedule).toHaveBeenCalledTimes(7);
   for (const [request] of schedule.mock.calls) {
     expect(request.trigger.type).toBe("date");
     expect(request.trigger.date.getDate()).toBe(29);
@@ -179,6 +187,43 @@ test("opening the app the next day extends the schedule without a catch-up notif
     trigger && typeof trigger === "object" && "date" in trigger &&
     trigger.date instanceof Date && trigger.date.getDate() === 22,
   )).toBe(false);
+});
+
+test("macros use per-date reminders and remove the old repeating alarm", async () => {
+  pending.set("mxrvs:user-1:macros:21-daily", {
+    identifier: "mxrvs:user-1:macros:21-daily",
+    content: { title: "Macros check-in", data: { screen: "macros" } },
+    trigger: { type: Notifications.SchedulableTriggerInputTypes.DAILY, hour: 21, minute: 0 },
+  });
+  goOnline(true);
+  remoteRows.daily_macro_logs = [{ log_date: today }];
+  await setLogReminderUser("user-1");
+  expect(cancel).toHaveBeenCalledWith("mxrvs:user-1:macros:21-daily");
+  expect(todayHours("macros")).toEqual([]);
+
+  goOnline(false);
+  await refreshLogReminders();
+  expect(todayHours("macros")).toEqual([]);
+  await recordReminderLogChange("user-1", "macros", { removed: today });
+  expect(todayHours("macros")).toEqual([21]);
+  await recordReminderLogChange("user-1", "macros", { added: today });
+  expect(todayHours("macros")).toEqual([]);
+});
+
+test("recording a log removes its displayed reminder and leaves other notifications alone", async () => {
+  await setLogReminderUser("user-1");
+  (Notifications.getPresentedNotificationsAsync as jest.Mock).mockResolvedValue([
+    { date: Date.now(), request: { identifier: "creatine-banner", content: {
+      data: { reminderType: "creatine-reminder", logDate: today, userId: "user-1" },
+    } } },
+    { date: Date.now(), request: { identifier: "other", content: { title: "Other" } } },
+  ]);
+
+  await recordReminderLogChange("user-1", "creatine", { added: today });
+
+  expect(todayHours("creatine")).toEqual([]);
+  expect(Notifications.dismissNotificationAsync).toHaveBeenCalledTimes(1);
+  expect(Notifications.dismissNotificationAsync).toHaveBeenCalledWith("creatine-banner");
 });
 
 test("a dropped connection during the sleep query preserves the locally known log", async () => {

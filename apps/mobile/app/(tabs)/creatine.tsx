@@ -15,6 +15,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   FlatList,
   Pressable,
   RefreshControl,
@@ -27,7 +28,6 @@ export default function CreatineScreen() {
   const theme = useTheme();
   const router = useRouter();
 
-  const today = useMemo(() => toDateKey(new Date()), []);
   const now = new Date();
 
   const [logs, setLogs] = useState<CreatineLog[]>([]);
@@ -37,7 +37,9 @@ export default function CreatineScreen() {
   const [offline, setOffline] = useState(false);
   const [calendarMonth, setCalendarMonth] = useState(now.getMonth());
   const [calendarYear, setCalendarYear] = useState(now.getFullYear());
-  const [selectedDate, setSelectedDate] = useState(today);
+  const [today, setToday] = useState(() => toDateKey(now));
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const selectedDate = selectedDay ?? today;
   const savingRef = useRef(false);
 
   const selectedLog = useMemo(
@@ -61,12 +63,19 @@ export default function CreatineScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      const updateToday = () => setToday(toDateKey(new Date()));
+      updateToday();
+      const subscription = AppState.addEventListener("change", (state) => {
+        if (state === "active") updateToday();
+      });
       loadLogs(true);
       void refreshLogReminders("creatine");
+      return () => subscription.remove();
     }, []),
   );
 
   async function onRefresh() {
+    setToday(toDateKey(new Date()));
     setRefreshing(true);
     await loadLogs(false);
     void refreshLogReminders("creatine");
@@ -79,9 +88,9 @@ export default function CreatineScreen() {
 
     try {
       setSaving(true);
-      const log = await logCreatineForDate({ date: selectedDate, grams: 5 });
-      if (log.offline) void refreshLogReminders("creatine");
-      else void recordReminderLogChange(log.user_id, "creatine", { added: log.date });
+      const log = await logCreatineForDate({ date: selectedDay ?? toDateKey(new Date()), grams: 5 });
+      setToday(toDateKey(new Date()));
+      void recordReminderLogChange(log.user_id, "creatine", { added: log.date });
       await loadLogs(false);
     } catch (error) {
       Alert.alert(
@@ -101,8 +110,9 @@ export default function CreatineScreen() {
 
     try {
       setSaving(true);
-      await deleteCreatineLog(selectedLog);
+      const deleted = await deleteCreatineLog(selectedLog);
       await loadLogs(false);
+      if (deleted) void recordReminderLogChange(selectedLog.user_id, "creatine", { removed: selectedLog.date });
       void refreshLogReminders("creatine");
     } finally {
       savingRef.current = false;
@@ -330,7 +340,7 @@ export default function CreatineScreen() {
               activeDates={activeDates}
               marker="💊"
               selectedDate={selectedDate}
-              onSelectDate={setSelectedDate}
+              onSelectDate={(date) => setSelectedDay(date === today ? null : date)}
               onVisibleMonthChange={handleVisibleMonthChange}
               cardStyle={{
                 borderRadius: theme.radius.lg,

@@ -5,7 +5,7 @@ import {
   deleteCreatineLog,
   loadCreatineLogs,
 } from "@/lib/creatine";
-import { refreshLogReminders } from "@/lib/logReminders";
+import { recordReminderLogChange, refreshLogReminders } from "@/lib/logReminders";
 import { useTheme } from "@/lib/theme";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Check, ChevronLeft, Trash2 } from "lucide-react-native";
@@ -73,8 +73,9 @@ export default function CreatineHistoryScreen() {
     const target = logToDelete;
     setLogToDelete(null);
     setDeletingId(target.id);
-    await deleteCreatineLog(target);
+    const deleted = await deleteCreatineLog(target);
     await loadLogs();
+    if (deleted) void recordReminderLogChange(target.user_id, "creatine", { removed: target.date });
     void refreshLogReminders("creatine");
     setDeletingId(null);
   }

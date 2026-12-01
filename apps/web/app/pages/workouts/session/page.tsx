@@ -13,7 +13,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import {
   emptyExercises,
   emptyWorkouts,
@@ -38,13 +38,21 @@ import {
 import { loadWebWorkouts, saveWebWorkout, type SyncState } from "@/lib/webData";
 import {
   clearStoredWorkoutSession,
+  getWorkoutTimers,
   readStoredWorkoutSession,
   writeStoredWorkoutSession,
+  type WorkoutClock,
 } from "@/lib/workoutSessionStore";
 import { appAlert, appConfirm, appToast } from "@/lib/sweetAlert";
 
 const REST_OPTIONS = [30, 60, 90, 120, 180, 240, 300];
 const REST_COMPLETE_SOUND = "/sounds/timer-complete.mp3";
+const emptyWorkoutClock: WorkoutClock = {
+  elapsedSeconds: 0,
+  elapsedUpdatedAt: 0,
+  restRemaining: 0,
+  restUpdatedAt: 0,
+};
 
 function getInitialSplit(value: string | null): WorkoutType {
   return isWorkoutType(value) && value !== "rest" ? value : "push";
@@ -84,8 +92,8 @@ export default function WorkoutSessionPage() {
   );
   const [started, setStarted] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [restRemaining, setRestRemaining] = useState(0);
+  const [clock, setClock] = useState(emptyWorkoutClock);
+  const [now, setNow] = useState(0);
   const [restExerciseId, setRestExerciseId] = useState<string | null>(null);
   const [modalRestSeconds, setModalRestSeconds] = useState(90);
   const [sets, setSets] = useState<WorkoutSet[]>([]);
@@ -99,7 +107,9 @@ export default function WorkoutSessionPage() {
   const [recovery, setRecovery] = useState<RecoveryCheckIn>(() =>
     createRecoveryCheckIn(3),
   );
-  const previousRestRemainingRef = useRef(0);
+  const timers = getWorkoutTimers(clock, paused, now);
+  const elapsedSeconds = Math.floor(timers.elapsedSeconds);
+  const restRemaining = Math.ceil(timers.restRemaining);
 
   useEffect(() => {
     let active = true;
@@ -128,14 +138,22 @@ export default function WorkoutSessionPage() {
     const stored = readStoredWorkoutSession();
 
     if (stored) {
+      const restoredAt = Date.now();
+      const restoredClock: WorkoutClock = {
+        elapsedSeconds: stored.elapsedSeconds,
+        elapsedUpdatedAt: Math.min(stored.elapsedUpdatedAt, restoredAt),
+        restRemaining: stored.restRemaining,
+        restUpdatedAt: Math.min(stored.restUpdatedAt, restoredAt),
+      };
+      const hasRest = getWorkoutTimers(restoredClock, stored.paused, restoredAt).restRemaining > 0;
       setSelectedType(stored.selectedType);
       setSplitChosen(true);
       setSelectedExerciseIds(new Set(stored.selectedExerciseIds));
       setStarted(true);
       setPaused(stored.paused);
-      setElapsedSeconds(stored.elapsedSeconds);
-      setRestRemaining(stored.restRemaining);
-      setRestExerciseId(stored.restRemaining > 0 ? stored.restExerciseId : null);
+      setClock(hasRest ? restoredClock : { ...restoredClock, restRemaining: 0, restUpdatedAt: 0 });
+      setNow(restoredAt);
+      setRestExerciseId(hasRest ? stored.restExerciseId : null);
       setSets(stored.sets);
       setNotes(stored.notes);
     }
@@ -146,24 +164,33 @@ export default function WorkoutSessionPage() {
   useEffect(() => {
     if (!started || paused) return;
 
-    const timer = window.setInterval(() => {
-      setElapsedSeconds((current) => current + 1);
-      setRestRemaining((current) => Math.max(0, current - 1));
-    }, 1000);
+    const refreshClock = () => setNow(Date.now());
+    const timer = window.setInterval(refreshClock, 1000);
+    document.addEventListener("visibilitychange", refreshClock);
+    window.addEventListener("pageshow", refreshClock);
 
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshClock);
+      window.removeEventListener("pageshow", refreshClock);
+    };
   }, [paused, started]);
 
   useEffect(() => {
-    const previousRestRemaining = previousRestRemainingRef.current;
+    if (!started || paused || !clock.restUpdatedAt || clock.restRemaining <= 0) return;
 
-    if (started && !paused && previousRestRemaining > 0 && restRemaining === 0) {
+    const deadline = clock.restUpdatedAt + Math.round(clock.restRemaining * 1000);
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, deadline - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [clock.restRemaining, clock.restUpdatedAt, paused, started]);
+
+  useEffect(() => {
+    if (started && !paused && clock.restRemaining > 0 && restRemaining === 0) {
+      setClock((current) => ({ ...current, restRemaining: 0, restUpdatedAt: 0 }));
       setRestExerciseId(null);
       playRestCompleteSound();
     }
-
-    previousRestRemainingRef.current = restRemaining;
-  }, [paused, restRemaining, started]);
+  }, [clock.restRemaining, paused, restRemaining, started]);
 
   useEffect(() => {
     if (!restoredSession) return;
@@ -173,27 +200,22 @@ export default function WorkoutSessionPage() {
       return;
     }
 
-    const now = Date.now();
     writeStoredWorkoutSession({
       selectedType,
       selectedExerciseIds: Array.from(selectedExerciseIds),
       started,
       paused,
-      elapsedSeconds,
-      elapsedUpdatedAt: now,
-      restRemaining,
-      restUpdatedAt: now,
+      ...clock,
       restExerciseId,
       sets,
       notes,
     });
   }, [
-    elapsedSeconds,
+    clock,
     notes,
     paused,
     restoredSession,
     restExerciseId,
-    restRemaining,
     selectedExerciseIds,
     selectedType,
     sets,
@@ -336,10 +358,7 @@ export default function WorkoutSessionPage() {
     );
 
     if (activeExercise?.id === exercise.id) setActiveExercise(null);
-    if (restExerciseId === exercise.id) {
-      setRestRemaining(0);
-      setRestExerciseId(null);
-    }
+    if (restExerciseId === exercise.id) clearRest();
 
     await appToast(`${exercise.name} removed`);
   }
@@ -362,6 +381,9 @@ export default function WorkoutSessionPage() {
       );
       return;
     }
+    const startedAt = Date.now();
+    setClock({ ...emptyWorkoutClock, elapsedUpdatedAt: startedAt });
+    setNow(startedAt);
     setStarted(true);
     setPaused(false);
     await appToast("Workout started");
@@ -404,9 +426,33 @@ export default function WorkoutSessionPage() {
         rest_seconds: modalRestSeconds,
       },
     ]);
-    setRestRemaining(modalRestSeconds);
+    const restStartedAt = Date.now();
+    setClock((current) => ({
+      ...current,
+      restRemaining: modalRestSeconds,
+      restUpdatedAt: paused ? 0 : restStartedAt,
+    }));
+    setNow(restStartedAt);
     setRestExerciseId(activeExercise.id);
     await appToast("Set logged");
+  }
+
+  function togglePause() {
+    const changedAt = Date.now();
+    const nextPaused = !paused;
+    const timestamp = nextPaused ? 0 : changedAt;
+    setClock((current) => ({
+      ...getWorkoutTimers(current, paused, changedAt),
+      elapsedUpdatedAt: timestamp,
+      restUpdatedAt: timestamp,
+    }));
+    setNow(changedAt);
+    setPaused(nextPaused);
+  }
+
+  function clearRest() {
+    setClock((current) => ({ ...current, restRemaining: 0, restUpdatedAt: 0 }));
+    setRestExerciseId(null);
   }
 
   async function requestEndWorkout() {
@@ -439,12 +485,13 @@ export default function WorkoutSessionPage() {
     setRecoveryVisible(false);
     setSaving(true);
 
+    const elapsedAtSave = getWorkoutTimers(clock, paused, Date.now()).elapsedSeconds;
     const workout: Workout = {
       id: id("workout"),
       workout_date: toDateKey(),
       workout_type: selectedType,
       notes,
-      duration_minutes: Math.max(1, Math.round(elapsedSeconds / 60)),
+      duration_minutes: Math.max(1, Math.round(elapsedAtSave / 60)),
       created_at: new Date().toISOString(),
       ...recoveryCheckIn,
       sets,
@@ -464,8 +511,7 @@ export default function WorkoutSessionPage() {
     setWorkouts((current) => [savedWorkout, ...current]);
     setStarted(false);
     setPaused(false);
-    setElapsedSeconds(0);
-    setRestRemaining(0);
+    setClock(emptyWorkoutClock);
     setRestExerciseId(null);
     setSets([]);
     setNotes("");
@@ -567,7 +613,7 @@ export default function WorkoutSessionPage() {
               <div className="row responsive">
                 <button
                   className="button"
-                  onClick={() => setPaused((current) => !current)}
+                  onClick={togglePause}
                   type="button"
                 >
                   {paused ? "Resume" : "Pause"}
@@ -742,8 +788,7 @@ export default function WorkoutSessionPage() {
                 <button
                   className="icon-button"
                   onClick={() => {
-                    setRestRemaining(0);
-                    setRestExerciseId(null);
+                    clearRest();
                   }}
                   title="Skip rest"
                   type="button"
@@ -870,8 +915,7 @@ export default function WorkoutSessionPage() {
               <button
                 className="button primary"
                 onClick={() => {
-                  setRestRemaining(0);
-                  setRestExerciseId(null);
+                  clearRest();
                 }}
                 type="button"
               >

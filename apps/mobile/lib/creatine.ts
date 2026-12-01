@@ -279,11 +279,11 @@ export async function logCreatineForDate({
 export async function deleteCreatineLog(log: CreatineLog) {
   if (log.offline && log.temp_id) {
     await removeOfflineCreatineLog(log.temp_id);
-    return;
+    return true;
   }
 
   const userId = await resolveCreatineUserId();
-  if (!userId) return;
+  if (!userId) return false;
 
   const { error } = await supabase
     .from("creatine_logs")
@@ -294,4 +294,5 @@ export async function deleteCreatineLog(log: CreatineLog) {
   if (error) {
     console.log("Delete creatine log error:", error);
   }
+  return !error;
 }

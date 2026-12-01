@@ -8,8 +8,10 @@ import {
   AndroidImportance,
   SchedulableTriggerInputTypes,
   cancelScheduledNotificationAsync,
+  dismissNotificationAsync,
   getAllScheduledNotificationsAsync,
   getPermissionsAsync,
+  getPresentedNotificationsAsync,
   scheduleNotificationAsync,
   setNotificationChannelAsync,
   setNotificationHandler,
@@ -20,7 +22,7 @@ import { Platform } from "react-native";
 
 const rules = {
   sleep: {
-    title: "Sleep check-in", body: "Log your sleep for today.",
+    title: "Sleep check-in", body: "Log the sleep you woke up from today.",
     screen: "sleep", hours: [9, 21], table: "sleep_logs", dateColumn: "log_date",
   },
   weight: {
@@ -33,15 +35,17 @@ const rules = {
     screen: "creatine", hours: [9, 21], table: "creatine_logs", dateColumn: "date",
     pending: getOfflineCreatineLogs, cached: getCachedCreatineLogs,
   },
+  macros: {
+    title: "Macros check-in", body: "Log your calories, protein, carbs, and fat.",
+    screen: "macros", hours: [21], table: "daily_macro_logs", dateColumn: "log_date",
+  },
 } as const;
 
-type ConditionalReminder = keyof typeof rules;
-type Reminder = ConditionalReminder | "macros";
-const conditionalReminders = Object.keys(rules) as ConditionalReminder[];
-const macros = { title: "Macros check-in", body: "Log your calories, protein, carbs, and fat.", screen: "macros" };
+type Reminder = keyof typeof rules;
+const reminders = Object.keys(rules) as Reminder[];
 const channelId = (kind: Reminder) => `${kind}-reminders`;
 const reminderType = (kind: Reminder) => `${kind}-reminder`;
-const statusKey = (userId: string, kind: ConditionalReminder) => `log-reminder-dates:${userId}:${kind}`;
+const statusKey = (userId: string, kind: Reminder) => `log-reminder-dates:${userId}:${kind}`;
 const OWNER_KEY = "log-reminder-owner";
 const REMINDER_DAYS = 7;
 
@@ -73,7 +77,7 @@ export function setLogReminderUser(userId: string | null) {
   return enqueue(async () => {
     if (userId) await AsyncStorage.setItem(OWNER_KEY, userId);
     else await AsyncStorage.removeItem(OWNER_KEY);
-    await reconcile(conditionalReminders, true);
+    await reconcile(reminders, true);
   });
 }
 
@@ -81,13 +85,13 @@ export function getLastLogReminderUser() {
   return AsyncStorage.getItem(OWNER_KEY);
 }
 
-export function refreshLogReminders(kind?: ConditionalReminder) {
-  return enqueue(() => reconcile(kind ? [kind] : conditionalReminders, true));
+export function refreshLogReminders(kind?: Reminder) {
+  return enqueue(() => reconcile(kind ? [kind] : reminders, true));
 }
 
 export function recordReminderLogChange(
   userId: string,
-  kind: ConditionalReminder,
+  kind: Reminder,
   change: { added?: string; removed?: string },
 ) {
   return enqueue(async () => {
@@ -102,7 +106,7 @@ export function recordReminderLogChange(
 
 async function prepareChannels() {
   if (Platform.OS !== "android" || channelsReady) return;
-  for (const kind of [...conditionalReminders, "macros"] as const) {
+  for (const kind of reminders) {
     await setNotificationChannelAsync(channelId(kind), {
       name: `${kind[0].toUpperCase()}${kind.slice(1)} reminders`,
       importance: AndroidImportance.HIGH,
@@ -118,12 +122,14 @@ async function readDates(key: string): Promise<Set<string>> {
 }
 
 function storeDates(key: string, dates: Set<string>) {
-  const today = toLocalDateKey();
-  return AsyncStorage.setItem(key, JSON.stringify([...dates].filter((date) => date >= today)));
+  const oldest = new Date();
+  oldest.setDate(oldest.getDate() - REMINDER_DAYS);
+  const cutoff = toLocalDateKey(oldest);
+  return AsyncStorage.setItem(key, JSON.stringify([...dates].filter((date) => date >= cutoff)));
 }
 
 async function getLoggedDates(
-  userId: string, kind: ConditionalReminder, from: string, to: string, online: boolean,
+  userId: string, kind: Reminder, from: string, to: string, online: boolean,
 ) {
   const rule = rules[kind];
   const key = statusKey(userId, kind);
@@ -141,7 +147,7 @@ async function getLoggedDates(
         .abortSignal(controller.signal);
       if (!error && data) {
         dates = new Set([
-          ...[...dates].filter((date) => date > to),
+          ...[...dates].filter((date) => date < from || date > to),
           ...data.map((row) => "date" in row ? row.date : row.log_date),
         ]);
         await storeDates(key, dates);
@@ -164,29 +170,27 @@ async function getLoggedDates(
 }
 
 function ownedKind(request: NotificationRequest) {
-  return ([...conditionalReminders, "macros"] as const).find((kind) => {
-    const rule = kind === "macros" ? macros : rules[kind];
+  return reminders.find((kind) => {
+    const rule = rules[kind];
     const { title, data } = request.content;
     return data?.reminderType === reminderType(kind) ||
       (title === rule.title && data?.screen === rule.screen);
   });
 }
 
-function makeRequest(userId: string, kind: Reminder, date?: Date) {
-  const rule = kind === "macros" ? macros : rules[kind];
+function makeRequest(userId: string, kind: Reminder, date: Date, logDate: string) {
+  const rule = rules[kind];
   return {
-    identifier: `mxrvs:${userId}:${kind}:${date?.getTime() ?? "21-daily"}`,
+    identifier: `mxrvs:${userId}:${kind}:${date.getTime()}`,
     content: {
       title: rule.title, body: rule.body, sound: true,
-      data: { screen: rule.screen, reminderType: reminderType(kind) },
+      data: { screen: rule.screen, reminderType: reminderType(kind), logDate, userId },
     },
-    trigger: date
-      ? { type: SchedulableTriggerInputTypes.DATE, date, channelId: channelId(kind) }
-      : { type: SchedulableTriggerInputTypes.DAILY, hour: 21, minute: 0, channelId: channelId(kind) },
+    trigger: { type: SchedulableTriggerInputTypes.DATE, date, channelId: channelId(kind) },
   } satisfies NotificationRequestInput;
 }
 
-async function reconcile(kinds: ConditionalReminder[], checkRemote: boolean) {
+async function reconcile(kinds: Reminder[], checkRemote: boolean) {
   const userId = activeUserId;
   if (userId === undefined) return;
   if (userId) {
@@ -195,6 +199,7 @@ async function reconcile(kinds: ConditionalReminder[], checkRemote: boolean) {
   }
 
   const desired = new Map<string, ReturnType<typeof makeRequest>>();
+  const loggedDates = new Map<Reminder, Set<string>>();
   if (userId) {
     const now = new Date();
     const days = Array.from({ length: REMINDER_DAYS }, (_, offset) => {
@@ -205,38 +210,49 @@ async function reconcile(kinds: ConditionalReminder[], checkRemote: boolean) {
     });
     const network = checkRemote ? await NetInfo.fetch().catch(() => null) : null;
     const online = Boolean(network?.isConnected && network.isInternetReachable !== false);
-    const loggedDates = await Promise.all(kinds.map((kind) =>
-      getLoggedDates(userId, kind, toLocalDateKey(days[0]), toLocalDateKey(days[days.length - 1]), online),
-    ));
-    for (const [index, kind] of kinds.entries()) {
+    await Promise.all(kinds.map(async (kind) => {
+      const dates = await getLoggedDates(userId, kind, toLocalDateKey(days[0]), toLocalDateKey(days[days.length - 1]), online);
+      loggedDates.set(kind, dates);
       for (const day of days) {
-        if (loggedDates[index].has(toLocalDateKey(day))) continue;
+        const logDate = toLocalDateKey(day);
+        if (dates.has(logDate)) continue;
         for (const hour of rules[kind].hours) {
           const date = new Date(day);
           date.setHours(hour);
-          const request = makeRequest(userId, kind, date);
+          const request = makeRequest(userId, kind, date, logDate);
           desired.set(request.identifier, request);
         }
       }
-    }
-    const request = makeRequest(userId, "macros");
-    desired.set(request.identifier, request);
+    }));
   }
 
   const scheduled = await getAllScheduledNotificationsAsync();
   if (activeUserId !== userId) return;
   for (const request of scheduled) {
     const kind = ownedKind(request);
-    if (!kind || (userId && kind !== "macros" && !kinds.includes(kind))) continue;
-    if (!desired.delete(request.identifier)) {
+    if (!kind || (userId && !kinds.includes(kind))) continue;
+    const replacement = desired.get(request.identifier);
+    if (replacement && replacement.content.data.logDate === request.content.data?.logDate) {
+      desired.delete(request.identifier);
+    } else {
       await cancelScheduledNotificationAsync(request.identifier);
     }
   }
   for (const request of desired.values()) {
     if (activeUserId !== userId) return;
-    const trigger = request.trigger;
     // Keep a pending alarm if Android delayed delivery, but never schedule a missed slot.
-    if (trigger.type === SchedulableTriggerInputTypes.DATE && trigger.date.getTime() <= Date.now()) continue;
+    if (request.trigger.date.getTime() <= Date.now()) continue;
     await scheduleNotificationAsync(request);
+  }
+
+  for (const { date, request } of await getPresentedNotificationsAsync()) {
+    if (activeUserId !== userId) return;
+    const kind = ownedKind(request);
+    if (!kind || (userId && !kinds.includes(kind))) continue;
+    const data = request.content.data;
+    const logDate = typeof data?.logDate === "string" ? data.logDate : toLocalDateKey(new Date(date));
+    if (!userId || (data?.userId && data.userId !== userId) || loggedDates.get(kind)?.has(logDate)) {
+      await dismissNotificationAsync(request.identifier);
+    }
   }
 }

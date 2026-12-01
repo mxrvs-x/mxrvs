@@ -29,7 +29,7 @@ import {
   type WorkoutType,
   type WorkoutPlan,
 } from "@/lib/workoutPlans";
-import { createAudioPlayer, setAudioModeAsync } from "expo-audio";
+import { playWorkoutRestAlert } from "@/lib/workoutRestAlert";
 import { Stack, useFocusEffect, useRouter } from "expo-router";
 import { Check, Plus, Trash2, X } from "lucide-react-native";
 import {
@@ -49,7 +49,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  Vibration,
   View,
 } from "react-native";
 
@@ -168,7 +167,7 @@ function getRestRemaining(session = workoutSession) {
   return Math.max(0, Math.ceil((session.restEndsAtMs - Date.now()) / 1000));
 }
 
-function startWorkoutTicker(onRestComplete?: () => void) {
+function startWorkoutTicker() {
   if (workoutTimerRef) clearInterval(workoutTimerRef);
 
   workoutTimerRef = setInterval(() => {
@@ -180,6 +179,7 @@ function startWorkoutTicker(onRestComplete?: () => void) {
     const restRemaining = getRestRemaining(current);
 
     if (
+      AppState.currentState === "active" &&
       current.isResting &&
       !current.isPaused &&
       restRemaining <= 0 &&
@@ -196,7 +196,7 @@ function startWorkoutTicker(onRestComplete?: () => void) {
         restEndsAtMs: null,
       });
 
-      onRestComplete?.();
+      void playWorkoutRestAlert();
       return;
     }
 
@@ -348,32 +348,6 @@ export default function StartWorkoutScreen() {
     setAlertOpen(true);
   }, []);
 
-  async function playRestCompleteAlert() {
-    let player: ReturnType<typeof createAudioPlayer> | undefined;
-    try {
-      Vibration.vibrate([0, 500, 250, 500, 250, 700]);
-
-      await setAudioModeAsync({
-        playsInSilentMode: true,
-        allowsRecording: false,
-        shouldPlayInBackground: false,
-      });
-
-      const sound = createAudioPlayer(require("@/assets/sounds/timer-complete.mp3"));
-      player = sound;
-      const subscription = sound.addListener("playbackStatusUpdate", (status) => {
-        if (!status.didJustFinish) return;
-        subscription.remove();
-        sound.remove();
-      });
-      sound.play();
-    } catch (error) {
-      player?.remove();
-      console.log("Timer sound error:", error);
-      Vibration.vibrate([0, 500, 250, 500]);
-    }
-  }
-
   const loadInitialData = useCallback(async () => {
     setLoading(true);
 
@@ -506,7 +480,7 @@ export default function StartWorkoutScreen() {
       restEndsAtMs: null,
     });
 
-    startWorkoutTicker(playRestCompleteAlert);
+    startWorkoutTicker();
   }
 
   function startSession() {
@@ -998,7 +972,7 @@ export default function StartWorkoutScreen() {
 
   useEffect(() => {
     if (session.sessionStarted && !workoutTimerRef) {
-      startWorkoutTicker(playRestCompleteAlert);
+      startWorkoutTicker();
     }
   }, [session.sessionStarted]);
 
@@ -1021,7 +995,7 @@ export default function StartWorkoutScreen() {
       ) {
         restAlertPlayedForEndAt = current.restEndsAtMs;
         finishRest();
-        void playRestCompleteAlert();
+        void playWorkoutRestAlert();
       } else {
         setWorkoutSession({
           elapsedSeconds: getElapsedSeconds(current),
@@ -1029,7 +1003,7 @@ export default function StartWorkoutScreen() {
         });
       }
 
-      startWorkoutTicker(playRestCompleteAlert);
+      startWorkoutTicker();
     });
 
     return () => subscription.remove();
