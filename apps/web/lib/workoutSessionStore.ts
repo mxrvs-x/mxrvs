@@ -2,15 +2,18 @@ import type { WorkoutSet, WorkoutType } from "@/app/components/shared";
 
 export const ACTIVE_WORKOUT_SESSION_KEY = "mxrvs-web-active-workout-session";
 
-export type StoredWorkoutSession = {
-  selectedType: WorkoutType;
-  selectedExerciseIds: string[];
-  started: boolean;
-  paused: boolean;
+export type WorkoutClock = {
   elapsedSeconds: number;
   elapsedUpdatedAt: number;
   restRemaining: number;
   restUpdatedAt: number;
+};
+
+export type StoredWorkoutSession = WorkoutClock & {
+  selectedType: WorkoutType;
+  selectedExerciseIds: string[];
+  started: boolean;
+  paused: boolean;
   restExerciseId: string | null;
   sets: WorkoutSet[];
   notes: string;
@@ -38,6 +41,16 @@ function nonNegativeNumber(value: unknown) {
   return Math.max(0, finiteNumber(value));
 }
 
+export function getWorkoutTimers(clock: WorkoutClock, paused: boolean, now: number) {
+  const secondsSince = (timestamp: number) =>
+    !paused && timestamp ? Math.max(0, now - timestamp) / 1000 : 0;
+
+  return {
+    elapsedSeconds: clock.elapsedSeconds + secondsSince(clock.elapsedUpdatedAt),
+    restRemaining: Math.max(0, clock.restRemaining - secondsSince(clock.restUpdatedAt)),
+  };
+}
+
 export function readStoredWorkoutSession() {
   if (typeof window === "undefined") return null;
 
@@ -55,19 +68,6 @@ export function readStoredWorkoutSession() {
       return null;
     }
 
-    const now = Date.now();
-    const paused = session.paused === true;
-    const elapsedUpdatedAt = finiteNumber(session.elapsedUpdatedAt);
-    const restUpdatedAt = finiteNumber(session.restUpdatedAt);
-    const elapsedDelta =
-      !paused && elapsedUpdatedAt
-        ? Math.max(0, Math.floor((now - elapsedUpdatedAt) / 1000))
-        : 0;
-    const restDelta =
-      !paused && restUpdatedAt
-        ? Math.max(0, Math.floor((now - restUpdatedAt) / 1000))
-        : 0;
-
     return {
       selectedType: session.selectedType,
       selectedExerciseIds: Array.isArray(session.selectedExerciseIds)
@@ -76,14 +76,11 @@ export function readStoredWorkoutSession() {
           )
         : [],
       started: true,
-      paused,
-      elapsedSeconds: nonNegativeNumber(session.elapsedSeconds) + elapsedDelta,
-      elapsedUpdatedAt,
-      restRemaining: Math.max(
-        0,
-        nonNegativeNumber(session.restRemaining) - restDelta,
-      ),
-      restUpdatedAt,
+      paused: session.paused === true,
+      elapsedSeconds: nonNegativeNumber(session.elapsedSeconds),
+      elapsedUpdatedAt: nonNegativeNumber(session.elapsedUpdatedAt),
+      restRemaining: nonNegativeNumber(session.restRemaining),
+      restUpdatedAt: nonNegativeNumber(session.restUpdatedAt),
       restExerciseId:
         typeof session.restExerciseId === "string"
           ? session.restExerciseId

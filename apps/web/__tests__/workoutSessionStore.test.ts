@@ -1,6 +1,7 @@
 import {
   ACTIVE_WORKOUT_SESSION_KEY,
   clearStoredWorkoutSession,
+  getWorkoutTimers,
   hasActiveStoredWorkoutSession,
   readStoredWorkoutSession,
   type StoredWorkoutSession,
@@ -107,7 +108,7 @@ describe("web workout session persistence", () => {
       ),
     );
 
-    expect(readStoredWorkoutSession()).toMatchObject({
+    expect(getWorkoutTimers(readStoredWorkoutSession()!, false, Date.now())).toMatchObject({
       elapsedSeconds: 40,
       restRemaining: 50,
     });
@@ -126,7 +127,7 @@ describe("web workout session persistence", () => {
       ),
     );
 
-    expect(readStoredWorkoutSession()).toMatchObject({
+    expect(getWorkoutTimers(readStoredWorkoutSession()!, true, Date.now())).toMatchObject({
       elapsedSeconds: 30,
       restRemaining: 60,
     });
@@ -176,7 +177,7 @@ describe("web workout session persistence", () => {
       ),
     );
 
-    expect(readStoredWorkoutSession()).toMatchObject({
+    expect(getWorkoutTimers(readStoredWorkoutSession()!, false, Date.now())).toMatchObject({
       elapsedSeconds: 30,
       restRemaining: 60,
     });

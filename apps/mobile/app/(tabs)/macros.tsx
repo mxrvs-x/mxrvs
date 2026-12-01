@@ -2,6 +2,7 @@ import DateTimeField from "@/components/DateTimeField";
 import { KeyboardFormInput as TextInput, KeyboardFormScrollView } from "@/components/KeyboardForm";
 import PaginationControls from "@/components/PaginationControls";
 import ThemedAlert from "@/components/ThemedAlert";
+import { recordReminderLogChange } from "@/lib/logReminders";
 import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/lib/theme";
 import { BarChart3, Pencil, Trash2, X } from "lucide-react-native";
@@ -146,7 +147,10 @@ function MacroForm({ date, onSaved, setSaving, onEdit }: {
   date: string; onSaved: () => void; setSaving: (saving: boolean) => void; onEdit: (row: DailyMacroLog) => void;
 }) {
   const { colors } = useTheme();
-  const log = useDailyMacros(supabase, date, onSaved);
+  const log = useDailyMacros(supabase, date, (userId, savedDate) => {
+    void recordReminderLogChange(userId, "macros", { added: savedDate });
+    onSaved();
+  });
 
   if (log.loading) return <Text style={{ color: colors.textMuted }}>Loading macros…</Text>;
   const existingLog = log.existingLog;
@@ -233,7 +237,13 @@ function MacroLogModal({ row, onClose, onSaved, onDeleted, startInEditMode }: {
   onDeleted: () => void;
 }) {
   const { colors } = useTheme();
-  const editor = useMacroLogEditor(supabase, row, onSaved, onDeleted, startInEditMode);
+  const editor = useMacroLogEditor(supabase, row, (userId, date) => {
+    void recordReminderLogChange(userId, "macros", { added: date });
+    onSaved();
+  }, (userId, date) => {
+    void recordReminderLogChange(userId, "macros", { removed: date });
+    onDeleted();
+  }, startInEditMode);
 
   function dismiss() {
     if (editor.saving || editor.deleting) return;

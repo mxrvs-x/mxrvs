@@ -3,7 +3,7 @@ import { KeyboardFormInput as TextInput, KeyboardFormScrollView } from "@/compon
 import PaginationControls from "@/components/PaginationControls";
 import ThemedAlert from "@/components/ThemedAlert";
 import { toLocalDateKey } from "@/lib/dates";
-import { recordReminderLogChange } from "@/lib/logReminders";
+import { recordReminderLogChange, refreshLogReminders } from "@/lib/logReminders";
 import {
   formatMinutes, isSleepDate, parseSleepTime, sleepLocalTime, summarizeSleep, validateSleep,
   type ResumeType, type SleepEntry, type SleepLog, type Tracking,
@@ -104,6 +104,7 @@ export default function SleepScreen() {
 
   function finish(message: string, change: SleepLogChange) {
     if (userId) void recordReminderLogChange(userId, "sleep", change);
+    else void refreshLogReminders("sleep");
     setEditor(null);
     refreshLogs();
     setNotice(message);
@@ -430,8 +431,8 @@ function SleepEditor({ log: originalLog, recording: originalRecording, onClose, 
                 </Text>
                 <Action label="Close" onPress={onClose} disabled={busy} />
               </View>
-              <Text style={{ color: colors.textMuted }}>Times use {draft.zone}. For overnight sleep, select the actual date for each event.</Text>
-              <DateTimeField label="Log date" value={draft.day} onChange={(day) => change({ day })} disabled={busy} />
+              <Text style={{ color: colors.textMuted }}>Times use {draft.zone}. Overnight sleep is logged on the date you wake up. Select the actual date for each event.</Text>
+              <DateTimeField label="Log date" value={draft.day} onChange={(day) => change({ day })} disabled={busy || (!log && Boolean(draft.wake))} />
               {matchingLogs.loading && <Text accessibilityLiveRegion="polite" style={{ color: colors.textMuted }}>Checking log date…</Text>}
               {matchingLogs.error ? (
                 <View style={styles.row}>
@@ -448,7 +449,8 @@ function SleepEditor({ log: originalLog, recording: originalRecording, onClose, 
               <DateTimeField includeTime clearable defaultDate={draft.day} label="Bedtime (optional)" value={draft.bedtime} onChange={(bedtime) => change({ bedtime })} disabled={busy} />
               <DateTimeField includeTime clearable defaultDate={draft.bedtime.slice(0, 10) || draft.day} label="Fell asleep" value={draft.onset} onChange={(onset) => change({ onset })} disabled={busy} />
               <Toggle label="Sleep onset is approximate" value={draft.approximate} onChange={(approximate) => change({ approximate })} disabled={busy} />
-              <DateTimeField includeTime clearable defaultDate={draft.day} label="Final wake-up" value={draft.wake} onChange={(wake) => change({ wake })} disabled={busy} />
+              <DateTimeField includeTime clearable defaultDate={draft.day} label="Final wake-up" value={draft.wake}
+                onChange={(wake) => change(!log && wake ? { wake, day: wake.slice(0, 10) } : { wake })} disabled={busy} />
 
               <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Awakenings</Text>
               <Choices value={draft.tracking} choices={[["complete", "Complete"], ["partial", "Partial"], ["unknown", "Unknown"]]}

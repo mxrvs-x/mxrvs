@@ -9,7 +9,9 @@ function findMacroLog(client: SupabaseClient, userId: string, date: string) {
     .eq("user_id", userId).eq("log_date", date).maybeSingle();
 }
 
-export function useDailyMacros(client: SupabaseClient, date: string, onSaved: () => void) {
+type MacroLogCallback = (userId: string, date: string) => void;
+
+export function useDailyMacros(client: SupabaseClient, date: string, onSaved: MacroLogCallback) {
   const [draft, setDraft] = useState<MacroDraft>(emptyMacros);
   const [userId, setUserId] = useState<string | null>(null);
   const [existing, setExisting] = useState(false);
@@ -78,7 +80,7 @@ export function useDailyMacros(client: SupabaseClient, date: string, onSaved: ()
       if (saveError) throw saveError;
       setExisting(true);
       setDraft(emptyMacros);
-      onSaved();
+      onSaved(userId, date);
     } catch {
       setError("Could not save your macros. Your values are still here. Try again.");
     } finally {
@@ -178,8 +180,8 @@ function draftFromLog(row: DailyMacroLog): MacroDraft {
 export function useMacroLogEditor(
   client: SupabaseClient,
   row: DailyMacroLog,
-  onSaved: () => void,
-  onDeleted: () => void,
+  onSaved: MacroLogCallback,
+  onDeleted: MacroLogCallback,
   startInEditMode = false,
 ) {
   const [savedRow, setSavedRow] = useState(row);
@@ -223,7 +225,7 @@ export function useMacroLogEditor(
       setSavedRow(data);
       setDraft(draftFromLog(data));
       setEditing(false);
-      onSaved();
+      onSaved(auth.user.id, data.log_date);
     } catch {
       setError("Could not update this log. Your changes are still here.");
     } finally {
@@ -248,7 +250,7 @@ export function useMacroLogEditor(
         .select("log_date")
         .maybeSingle();
       if (deleteError || !data) throw deleteError ?? new Error("Macro log not found");
-      onDeleted();
+      onDeleted(auth.user.id, data.log_date);
     } catch {
       setError("Could not delete this log. Try again.");
     } finally {
