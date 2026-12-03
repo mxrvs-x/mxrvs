@@ -1,6 +1,9 @@
 import { getCachedCreatineLogs, getOfflineCreatineLogs } from "@/lib/creatine";
 import { toLocalDateKey } from "@/lib/dates";
 import { getCachedBodyWeightLogs, getOfflineBodyWeightLogs } from "@/lib/offlineWeight";
+import { shiftSleepDate, sleepNightDate } from "@/lib/sleep";
+import type { SleepRecording } from "@/lib/sleepRecording";
+import { loadSleepRecording } from "@/lib/sleepRecordingStorage";
 import { supabase } from "@/lib/supabase";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo from "@react-native-community/netinfo";
@@ -22,7 +25,7 @@ import { Platform } from "react-native";
 
 const rules = {
   sleep: {
-    title: "Sleep check-in", body: "Log the sleep you woke up from today.",
+    title: "Sleep check-in", body: "Log last night's sleep when you're up.",
     screen: "sleep", hours: [9, 21], table: "sleep_logs", dateColumn: "log_date",
   },
   weight: {
@@ -45,7 +48,12 @@ type Reminder = keyof typeof rules;
 const reminders = Object.keys(rules) as Reminder[];
 const channelId = (kind: Reminder) => `${kind}-reminders`;
 const reminderType = (kind: Reminder) => `${kind}-reminder`;
-const statusKey = (userId: string, kind: Reminder) => `log-reminder-dates:${userId}:${kind}`;
+const statusKey = (userId: string, kind: Reminder) =>
+  `log-reminder-dates:${userId}:${kind === "sleep" ? "sleep-night" : kind}`;
+const reminderLogDate = (kind: Reminder, day: Date) => {
+  const date = toLocalDateKey(day);
+  return kind === "sleep" ? shiftSleepDate(date, -1) : date;
+};
 const OWNER_KEY = "log-reminder-owner";
 const REMINDER_DAYS = 7;
 
@@ -55,13 +63,26 @@ let queue = Promise.resolve();
 
 export function configureLogReminders() {
   setNotificationHandler({
-    handleNotification: async () => ({
-      shouldPlaySound: true,
-      shouldSetBadge: false,
-      shouldShowBanner: true,
-      shouldShowList: true,
-    }),
+    handleNotification: async ({ request }) => {
+      const show = ownedKind(request) !== "sleep" || await shouldShowSleepReminder(request);
+      return { shouldPlaySound: show, shouldSetBadge: false, shouldShowBanner: show, shouldShowList: show };
+    },
   });
+}
+
+async function shouldShowSleepReminder(request: NotificationRequest) {
+  const { userId, logDate, sleepNight } = request.content.data ?? {};
+  if (sleepNight !== true || typeof userId !== "string" || typeof logDate !== "string") return false;
+  if (activeUserId !== undefined && activeUserId !== userId) return false;
+  if (logDate !== reminderLogDate("sleep", new Date())) return false;
+  try {
+    const raw = await loadSleepRecording(userId);
+    const recording = raw ? JSON.parse(raw) as SleepRecording : null;
+    return !(recording && !recording.finishedAt &&
+      sleepNightDate(recording.startedAt, recording.zone, recording.cutoffMinutes) === logDate);
+  } catch {
+    return true;
+  }
 }
 
 function enqueue(work: () => Promise<void>) {
@@ -184,7 +205,7 @@ function makeRequest(userId: string, kind: Reminder, date: Date, logDate: string
     identifier: `mxrvs:${userId}:${kind}:${date.getTime()}`,
     content: {
       title: rule.title, body: rule.body, sound: true,
-      data: { screen: rule.screen, reminderType: reminderType(kind), logDate, userId },
+      data: { screen: rule.screen, reminderType: reminderType(kind), logDate, userId, sleepNight: kind === "sleep" },
     },
     trigger: { type: SchedulableTriggerInputTypes.DATE, date, channelId: channelId(kind) },
   } satisfies NotificationRequestInput;
@@ -211,10 +232,11 @@ async function reconcile(kinds: Reminder[], checkRemote: boolean) {
     const network = checkRemote ? await NetInfo.fetch().catch(() => null) : null;
     const online = Boolean(network?.isConnected && network.isInternetReachable !== false);
     await Promise.all(kinds.map(async (kind) => {
-      const dates = await getLoggedDates(userId, kind, toLocalDateKey(days[0]), toLocalDateKey(days[days.length - 1]), online);
+      const dates = await getLoggedDates(userId, kind, reminderLogDate(kind, days[0]),
+        reminderLogDate(kind, days[days.length - 1]), online);
       loggedDates.set(kind, dates);
       for (const day of days) {
-        const logDate = toLocalDateKey(day);
+        const logDate = reminderLogDate(kind, day);
         if (dates.has(logDate)) continue;
         for (const hour of rules[kind].hours) {
           const date = new Date(day);
@@ -232,7 +254,8 @@ async function reconcile(kinds: Reminder[], checkRemote: boolean) {
     const kind = ownedKind(request);
     if (!kind || (userId && !kinds.includes(kind))) continue;
     const replacement = desired.get(request.identifier);
-    if (replacement && replacement.content.data.logDate === request.content.data?.logDate) {
+    if (replacement && replacement.content.data.logDate === request.content.data?.logDate &&
+      (kind !== "sleep" || request.content.data?.sleepNight === true)) {
       desired.delete(request.identifier);
     } else {
       await cancelScheduledNotificationAsync(request.identifier);
@@ -250,8 +273,9 @@ async function reconcile(kinds: Reminder[], checkRemote: boolean) {
     const kind = ownedKind(request);
     if (!kind || (userId && !kinds.includes(kind))) continue;
     const data = request.content.data;
-    const logDate = typeof data?.logDate === "string" ? data.logDate : toLocalDateKey(new Date(date));
-    if (!userId || (data?.userId && data.userId !== userId) || loggedDates.get(kind)?.has(logDate)) {
+    const logDate = typeof data?.logDate === "string" ? data.logDate : reminderLogDate(kind, new Date(date));
+    if (!userId || (data?.userId && data.userId !== userId) || loggedDates.get(kind)?.has(logDate) ||
+      (kind === "sleep" && (data?.sleepNight !== true || logDate < reminderLogDate(kind, new Date())))) {
       await dismissNotificationAsync(request.identifier);
     }
   }

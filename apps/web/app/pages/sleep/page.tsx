@@ -44,7 +44,7 @@ export default function SleepPage() {
           </div>}
           {!logs.loading && !logs.error && logs.rows.length === 0 && <p className="muted">No sleep logs for this selection.</p>}
           {logs.rows.length > 0 && (
-            <RecordsTable label="Sleep logs" columns={["Date", "Total sleep", "Overnight", "Awakenings", "Deducted awake", "Naps"]}>
+            <RecordsTable label="Sleep logs" columns={["Night of", "Total sleep", "Overnight", "Awakenings", "Deducted awake", "Naps"]}>
               {logs.rows.map((row) => {
                 const summary = summarizeSleep(row);
                 return (
@@ -79,7 +79,7 @@ function displayLogDate(date: string) {
 }
 
 function SleepReport() {
-  const logs = useSleepLogs(supabase, 1, REPORT_LOG_LIMIT);
+  const logs = useSleepLogs(supabase, 1, REPORT_LOG_LIMIT, "", true, true);
   return <LogReportChart title="Sleep trends" report={sleepReport(logs.rows)} loading={logs.loading}
     error={logs.error} refresh={logs.refresh} />;
 }
@@ -106,7 +106,7 @@ function SleepDetails({ row, onClose }: { row: SleepLog; onClose: () => void }) 
       onCancel={(event) => { event.preventDefault(); close(); }}>
       <div className="stack">
         <div className="row between">
-          <h2 id="sleep-dialog-date">{displayLogDate(row.log_date)}</h2>
+          <h2 id="sleep-dialog-date">Night of {displayLogDate(row.log_date)}</h2>
           <button className="icon-button" type="button" aria-label="Close" onClick={close}>
             <X size={20} aria-hidden="true" />
           </button>

@@ -5,11 +5,12 @@ import ThemedAlert from "@/components/ThemedAlert";
 import { toLocalDateKey } from "@/lib/dates";
 import { recordReminderLogChange, refreshLogReminders } from "@/lib/logReminders";
 import {
-  formatMinutes, isSleepDate, parseSleepTime, sleepLocalTime, summarizeSleep, validateSleep,
+  DEFAULT_SLEEP_CUTOFF_MINUTES, formatMinutes, isSleepDate, parseSleepTime, shiftSleepDate,
+  sleepCutoffMinutes, sleepLocalTime, sleepNightDate, sleepNightFromLocalTime, summarizeSleep, validateSleep,
   type ResumeType, type SleepEntry, type SleepLog, type Tracking,
 } from "@/lib/sleep";
 import { recordedSleepEntry, recordedSleepSeconds, type SleepRecording } from "@/lib/sleepRecording";
-import { loadSleepRecording, storeSleepRecording } from "@/lib/sleepRecordingStorage";
+import { loadSleepCutoff, loadSleepRecording, saveSleepCutoff, storeSleepRecording } from "@/lib/sleepRecordingStorage";
 import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/lib/theme";
 import { useSleepLogs } from "@/lib/useSleepLogs";
@@ -32,11 +33,58 @@ type SleepDraft = {
   awakenings: AwakeningDraft[]; naps: NapDraft[];
 };
 
+function cutoffClock(minutes: number) {
+  return [Math.floor(minutes / 60), minutes % 60].map((part) => String(part).padStart(2, "0")).join(":");
+}
+
+function SleepCutoffEditor({ userId, cutoff, onClose, onSave }: {
+  userId: string; cutoff: number; onClose: () => void; onSave: (cutoff: number) => void;
+}) {
+  const { colors } = useTheme();
+  const [draft, setDraft] = useState(cutoffClock(cutoff));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const parsed = sleepCutoffMinutes(draft.trim());
+
+  async function save() {
+    if (parsed === null || saving) return;
+    setSaving(true);
+    try {
+      await saveSleepCutoff(userId, parsed);
+      onSave(parsed);
+    } catch {
+      setError("Could not save the morning cutoff. Try again.");
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal visible animationType="slide" onRequestClose={() => { if (!saving) onClose(); }}>
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+        <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
+          <KeyboardFormScrollView contentContainerStyle={styles.screen}>
+            <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Morning cutoff</Text>
+            <Text style={{ color: colors.textMuted }}>Enter a local time in 24-hour format, such as 06:00. Sleep started earlier belongs to the previous night.</Text>
+            <TextInput accessibilityLabel="Morning cutoff (HH:MM)" value={draft} onChangeText={setDraft}
+              editable={!saving} maxLength={5} placeholder="06:00" placeholderTextColor={colors.textMuted}
+              style={[styles.input, { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border }]} />
+            {error ? <Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text> : null}
+            <View style={styles.choices}>
+              <Action label="Cancel" disabled={saving} onPress={onClose} />
+              <Action label="Save" primary disabled={saving || parsed === null} onPress={() => void save()} />
+            </View>
+          </KeyboardFormScrollView>
+        </SafeAreaView>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
 function makeDraft(log: SleepEntry | null): SleepDraft {
   const zone = log?.time_zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const local = (time: string | null | undefined) => sleepLocalTime(time ?? null, zone);
   return {
-    day: log?.log_date ?? toLocalDateKey(),
+    day: log?.log_date ?? shiftSleepDate(toLocalDateKey(), -1),
     zone, bedtime: local(log?.bedtime_at), onset: local(log?.sleep_onset_at),
     approximate: log?.onset_approximate ?? false, wake: local(log?.final_wake_at),
     recorded: log?.recorded_total_minutes?.toString() ?? "", tracking: log?.awakening_tracking ?? "complete",
@@ -49,15 +97,18 @@ function makeDraft(log: SleepEntry | null): SleepDraft {
   };
 }
 
-function prepareEntry(draft: SleepDraft, originalEntry?: SleepEntry): SleepEntry {
+function prepareEntry(draft: SleepDraft, cutoff: number, originalEntry?: SleepEntry): SleepEntry {
   // The editor shows minutes. Preserve the recorder's seconds when the displayed time is unchanged.
   const time = (value: string, original?: string | null) =>
     original && value.trim() === sleepLocalTime(original, draft.zone) ? original
       : value.trim() ? parseSleepTime(value, draft.zone) : null;
+  const bedtime = time(draft.bedtime, originalEntry?.bedtime_at);
+  const onset = time(draft.onset, originalEntry?.sleep_onset_at);
+  const start = onset ?? bedtime;
   return {
-    id: originalEntry?.id, log_date: draft.day.trim(), time_zone: draft.zone,
-    bedtime_at: time(draft.bedtime, originalEntry?.bedtime_at),
-    sleep_onset_at: time(draft.onset, originalEntry?.sleep_onset_at), onset_approximate: draft.approximate,
+    id: originalEntry?.id, log_date: start ? sleepNightDate(start, draft.zone, cutoff) : draft.day.trim(),
+    night_cutoff_minutes: cutoff, time_zone: draft.zone, bedtime_at: bedtime,
+    sleep_onset_at: onset, onset_approximate: draft.approximate,
     final_wake_at: time(draft.wake, originalEntry?.final_wake_at),
     recorded_total_minutes: draft.recorded.trim() ? Number(draft.recorded) : null,
     awakening_tracking: draft.tracking, notes: draft.notes.trim() || null,
@@ -86,6 +137,9 @@ export default function SleepScreen() {
   const [editor, setEditor] = useState<{ log: SleepLog | null } | null>(null);
   const [notice, setNotice] = useState("");
   const [userId, setUserId] = useState<string | null>(null);
+  const [cutoffSetting, setCutoffSetting] = useState<{ owner: string; minutes: number } | null>(null);
+  const [cutoffEditor, setCutoffEditor] = useState(false);
+  const cutoff = cutoffSetting?.owner === userId ? cutoffSetting.minutes : DEFAULT_SLEEP_CUTOFF_MINUTES;
   const size = history ? 10 : 5;
   const logs = useSleepLogs(supabase, page, size);
   const clearReviewRequest = useCallback(() => router.setParams({ review: undefined }), [router]);
@@ -96,6 +150,15 @@ export default function SleepScreen() {
     });
     return () => subscription.unsubscribe();
   }, []);
+
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+    void loadSleepCutoff(userId).then((saved) => {
+      if (active) setCutoffSetting({ owner: userId, minutes: saved });
+    }).catch((error) => console.warn("Could not load the sleep cutoff", error));
+    return () => { active = false; };
+  }, [userId]);
 
   function refreshLogs() {
     setPage(1);
@@ -122,7 +185,7 @@ export default function SleepScreen() {
             <BarChart3 size={20} color={colors.text} />
           </Pressable>
         </View>
-        {userId && <SleepRecorder key={userId} userId={userId} onSaved={finish}
+        {userId && <SleepRecorder key={userId} userId={userId} cutoff={cutoff} onEditCutoff={() => setCutoffEditor(true)} onSaved={finish}
           reviewRequested={review === "widget"} onReviewHandled={clearReviewRequest} />}
         <Action label="Add sleep entry" onPress={() => setEditor({ log: null })} />
         <View style={styles.row}>
@@ -140,21 +203,27 @@ export default function SleepScreen() {
           <Pressable key={log.id} accessibilityRole="button" onPress={() => setEditor({ log })}
             style={[styles.card, { backgroundColor: colors.surface }]}>
             <Text style={[styles.heading, { color: colors.text }]}>
-              {new Date(`${log.log_date}T00:00:00`).toLocaleDateString(undefined, { dateStyle: "medium" })}
+              Night of {new Date(`${log.log_date}T00:00:00`).toLocaleDateString(undefined, { dateStyle: "medium" })}
             </Text>
             <SleepSummary entry={log} />
           </Pressable>
         ))}
         {history && <PaginationControls page={page} totalPages={Math.ceil(logs.count / size)} onPageChange={setPage} />}
       </ScrollView>
-      {editor && <SleepEditor log={editor.log} onClose={() => setEditor(null)} onDone={finish} />}
+      {editor && <SleepEditor log={editor.log} cutoff={cutoff} onClose={() => setEditor(null)} onDone={finish} />}
+      {userId && cutoffEditor && <SleepCutoffEditor userId={userId} cutoff={cutoff}
+        onClose={() => setCutoffEditor(false)} onSave={(saved) => {
+          setCutoffSetting({ owner: userId, minutes: saved });
+          setCutoffEditor(false);
+        }} />}
       <ThemedAlert visible={Boolean(notice)} title={notice} message="Sleep history was updated." onClose={() => setNotice("")} />
     </SafeAreaView>
   );
 }
 
-function SleepRecorder({ userId, onSaved, reviewRequested, onReviewHandled }: {
-  userId: string; onSaved: (message: string, change: SleepLogChange) => void; reviewRequested: boolean; onReviewHandled: () => void;
+function SleepRecorder({ userId, cutoff, onEditCutoff, onSaved, reviewRequested, onReviewHandled }: {
+  userId: string; cutoff: number; onEditCutoff: () => void;
+  onSaved: (message: string, change: SleepLogChange) => void; reviewRequested: boolean; onReviewHandled: () => void;
 }) {
   const { colors } = useTheme();
   const [recording, setRecording] = useState<SleepRecording | null>(null);
@@ -261,7 +330,7 @@ function SleepRecorder({ userId, onSaved, reviewRequested, onReviewHandled }: {
     const at = new Date().toISOString();
     if (action === "start") {
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      void persist({ startedAt: at, zone, awakenings: [], awakeSince: null, finishedAt: null });
+      void persist({ startedAt: at, zone, cutoffMinutes: cutoff, awakenings: [], awakeSince: null, finishedAt: null });
       return;
     }
     if (!recording || recording.finishedAt) return;
@@ -295,7 +364,10 @@ function SleepRecorder({ userId, onSaved, reviewRequested, onReviewHandled }: {
 
   return (
     <View style={[styles.card, { backgroundColor: colors.surface }]}>
-      <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Sleep timer</Text>
+      <View style={styles.row}>
+        <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Sleep timer</Text>
+        <Action label="Morning cutoff" onPress={onEditCutoff} disabled={busy} />
+      </View>
       {loading ? <Text style={{ color: colors.textMuted }}>Loading recording…</Text>
         : loadFailed ? <>
           <Text accessibilityRole="alert" style={{ color: colors.danger }}>Could not load the saved recording.</Text>
@@ -333,7 +405,7 @@ function SleepRecorder({ userId, onSaved, reviewRequested, onReviewHandled }: {
           </View>}
         </>}
       {error ? <Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text> : null}
-      {reviewEntry && <SleepEditor log={null} recording={reviewEntry} onClose={() => setReview(false)} onDone={(message, change, editedExisting) => {
+      {reviewEntry && <SleepEditor log={null} recording={reviewEntry} cutoff={cutoff} onClose={() => setReview(false)} onDone={(message, change, editedExisting) => {
         setReview(false);
         onSaved(message, change);
         if (!editedExisting) void persist(null);
@@ -342,8 +414,8 @@ function SleepRecorder({ userId, onSaved, reviewRequested, onReviewHandled }: {
   );
 }
 
-function SleepEditor({ log: originalLog, recording: originalRecording, onClose, onDone }: {
-  log: SleepLog | null; recording?: SleepEntry; onClose: () => void;
+function SleepEditor({ log: originalLog, recording: originalRecording, cutoff, onClose, onDone }: {
+  log: SleepLog | null; recording?: SleepEntry; cutoff: number; onClose: () => void;
   onDone: (message: string, change: SleepLogChange, editedExisting: boolean) => void;
 }) {
   const { colors } = useTheme();
@@ -355,8 +427,11 @@ function SleepEditor({ log: originalLog, recording: originalRecording, onClose, 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const operation = useRef(false);
   const nextId = useRef(Math.max(draft.awakenings.length, draft.naps.length));
-  const checkDate = isSleepDate(draft.day) && draft.day !== log?.log_date;
-  const matchingLogs = useSleepLogs(supabase, 1, 1, draft.day, checkDate);
+  const nightCutoff = (log ?? recording)?.night_cutoff_minutes ?? cutoff;
+  const derivedDay = sleepNightFromLocalTime(draft.onset || draft.bedtime, nightCutoff);
+  const night = derivedDay ?? draft.day;
+  const checkDate = isSleepDate(night) && night !== log?.log_date;
+  const matchingLogs = useSleepLogs(supabase, 1, 1, night, checkDate);
   const existingLog = matchingLogs.rows[0];
   const dateBlocked = matchingLogs.loading || Boolean(matchingLogs.error || existingLog);
 
@@ -382,7 +457,7 @@ function SleepEditor({ log: originalLog, recording: originalRecording, onClose, 
   let entry: SleepEntry | null = null;
   let validation = "";
   try {
-    entry = prepareEntry(draft, log ?? recording);
+    entry = prepareEntry(draft, nightCutoff, log ?? recording);
     validation = validateSleep(entry) ?? "";
   } catch (problem) {
     validation = problem instanceof Error ? problem.message : "Check the sleep times.";
@@ -431,8 +506,8 @@ function SleepEditor({ log: originalLog, recording: originalRecording, onClose, 
                 </Text>
                 <Action label="Close" onPress={onClose} disabled={busy} />
               </View>
-              <Text style={{ color: colors.textMuted }}>Times use {draft.zone}. Overnight sleep is logged on the date you wake up. Select the actual date for each event.</Text>
-              <DateTimeField label="Log date" value={draft.day} onChange={(day) => change({ day })} disabled={busy || (!log && Boolean(draft.wake))} />
+              <Text style={{ color: colors.textMuted }}>Times use {draft.zone}. Sleep that starts before {cutoffClock(nightCutoff)} belongs to the previous night.</Text>
+              <DateTimeField label="Night of" value={night} onChange={(day) => change({ day })} disabled={busy || Boolean(derivedDay)} />
               {matchingLogs.loading && <Text accessibilityLiveRegion="polite" style={{ color: colors.textMuted }}>Checking log date…</Text>}
               {matchingLogs.error ? (
                 <View style={styles.row}>
@@ -449,8 +524,8 @@ function SleepEditor({ log: originalLog, recording: originalRecording, onClose, 
               <DateTimeField includeTime clearable defaultDate={draft.day} label="Bedtime (optional)" value={draft.bedtime} onChange={(bedtime) => change({ bedtime })} disabled={busy} />
               <DateTimeField includeTime clearable defaultDate={draft.bedtime.slice(0, 10) || draft.day} label="Fell asleep" value={draft.onset} onChange={(onset) => change({ onset })} disabled={busy} />
               <Toggle label="Sleep onset is approximate" value={draft.approximate} onChange={(approximate) => change({ approximate })} disabled={busy} />
-              <DateTimeField includeTime clearable defaultDate={draft.day} label="Final wake-up" value={draft.wake}
-                onChange={(wake) => change(!log && wake ? { wake, day: wake.slice(0, 10) } : { wake })} disabled={busy} />
+              <DateTimeField includeTime clearable defaultDate={isSleepDate(night) ? shiftSleepDate(night, 1) : undefined}
+                label="Final wake-up" value={draft.wake} onChange={(wake) => change({ wake })} disabled={busy} />
 
               <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Awakenings</Text>
               <Choices value={draft.tracking} choices={[["complete", "Complete"], ["partial", "Partial"], ["unknown", "Unknown"]]}

@@ -14,6 +14,19 @@ function database(rows: unknown[], count = rows.length) {
   return { client, fetchRecords };
 }
 
+it("filters for Full Body workout sessions", async () => {
+  const { client, fetchRecords } = database([
+    { workout_date: "2026-12-03", workout_type: "full_body", duration_minutes: 45 },
+  ]);
+  const result = await retrieveFitnessRecords(client, owner, JSON.stringify({
+    queries: [{ dataset: "workouts", type: "full_body" }],
+  }));
+
+  const url = new URL(String(fetchRecords.mock.calls[0][0]));
+  expect(url.searchParams.get("workout_type")).toBe("eq.full_body");
+  expect(result).toMatchObject([{ rows: [{ workout_type: "full_body" }] }]);
+});
+
 it("ranks weight before reps and scopes exercise sets and joined dates correctly", async () => {
   const { client, fetchRecords } = database([{
     weight_kg: 65, reps: 5, set_number: 1, exercises: { name: "Barbell Bench Press" },
@@ -36,23 +49,53 @@ it("ranks weight before reps and scopes exercise sets and joined dates correctly
 
 it("uses the app sleep calculation and rejects unlisted query fields used as metrics", async () => {
   const { client, fetchRecords } = database([{
-    log_date: "2026-11-26", time_zone: "Asia/Manila", bedtime_at: null, onset_approximate: false,
-    sleep_onset_at: "2026-11-25T22:00:00+08:00", final_wake_at: "2026-11-26T06:00:00+08:00",
-    recorded_total_minutes: null, awakening_tracking: "complete", sleep_naps: [],
+    log_date: "2026-11-25", time_zone: "Asia/Manila", bedtime_at: "2026-11-25T13:45:00+00:00", onset_approximate: false,
+    sleep_onset_at: "2026-11-25T14:00:00+00:00", final_wake_at: "2026-11-25T22:00:00+00:00",
+    recorded_total_minutes: null, awakening_tracking: "complete",
+    sleep_naps: [{ started_at: "2026-11-26T04:00:00+00:00", ended_at: "2026-11-26T04:20:00+00:00" }],
     sleep_awakenings: [{
-      woke_at: "2026-11-26T03:00:00+08:00", resumed_at: "2026-11-26T03:30:00+08:00",
+      woke_at: "2026-11-25T19:00:00+00:00", resumed_at: "2026-11-25T19:30:00+00:00",
       deduct_from_sleep: true,
     }],
   }]);
   const result = await retrieveFitnessRecords(client, owner, JSON.stringify({
-    queries: [{ dataset: "sleep" }, { dataset: "cardio", highest: "user_id" }],
+    queries: [{ dataset: "sleep", from: "2026-11-25", through: "2026-11-25" }, { dataset: "cardio", highest: "user_id" }],
   }));
 
   expect(result).toMatchObject([
-    { summary: { total_sleep_minutes: { average: 450 } }, rows: [{ deducted_awake_minutes: 30 }] },
+    { summary: { total_sleep_minutes: { average: 470 }, overnight_minutes: { average: 450 } }, rows: [{
+      log_date: "2026-11-25", time_zone: "Asia/Manila", bedtime_local: "2026-11-25 21:45",
+      sleep_onset_local: "2026-11-25 22:00", final_wake_local: "2026-11-26 06:00",
+      deducted_awake_minutes: 30,
+      awakenings: [{ woke_local: "2026-11-26 03:00", resumed_local: "2026-11-26 03:30" }],
+      naps: [{ started_local: "2026-11-26 12:00", ended_local: "2026-11-26 12:20" }],
+    }] },
     { error: "Invalid records query." },
   ]);
   expect(fetchRecords).toHaveBeenCalledTimes(1);
+  expect(new URL(String(fetchRecords.mock.calls[0][0])).searchParams.getAll("log_date"))
+    .toEqual(["gte.2026-11-25", "lte.2026-11-25"]);
+  expect(JSON.stringify(result)).not.toContain("+00:00");
+});
+
+it("uses the timezone of each sleep log and keeps duration across a daylight saving change", async () => {
+  const base = {
+    log_date: "2026-03-07", bedtime_at: null, sleep_onset_at: "2026-03-08T03:00:00Z",
+    final_wake_at: "2026-03-08T10:00:00Z", recorded_total_minutes: null,
+    awakening_tracking: "complete", sleep_awakenings: [], sleep_naps: [],
+  };
+  const { client } = database([
+    { ...base, time_zone: "America/New_York" },
+    { ...base, time_zone: "Asia/Manila" },
+    { ...base, time_zone: "unknown/zone" },
+  ]);
+  const result = await retrieveFitnessRecords(client, owner, JSON.stringify({ queries: [{ dataset: "sleep" }] }));
+
+  expect(result).toMatchObject([{ rows: [
+    { sleep_onset_local: "2026-03-07 22:00", final_wake_local: "2026-03-08 06:00", overnight_minutes: 420 },
+    { sleep_onset_local: "2026-03-08 11:00", final_wake_local: "2026-03-08 18:00", overnight_minutes: 420 },
+    { sleep_onset_local: null, final_wake_local: null, overnight_minutes: 420 },
+  ] }]);
 });
 
 it("calculates average load across exercises, distinguishing zero and missing weights", async () => {

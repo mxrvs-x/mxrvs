@@ -1372,7 +1372,7 @@ export default function StartWorkoutScreen() {
             <Text style={{ color: theme.colors.textMuted, marginTop: 6 }}>
               {splitChosen
                 ? "Go to setup and add exercises for these muscle groups."
-                : "Select Push, Pull, Legs, Upper Body, Lower, or Arms above."}
+                : "Select a workout split above."}
             </Text>
           </View>
         ) : (

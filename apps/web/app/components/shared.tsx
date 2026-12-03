@@ -15,6 +15,19 @@ import type { ChartOptions } from "chart.js";
 import { ChevronLeft, ChevronRight, Maximize2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Bar, Line } from "react-chartjs-2";
+import {
+  WORKOUT_PLANS as sharedWorkoutPlans,
+  type MuscleGroup,
+  type WorkoutType,
+} from "../../../mobile/lib/workoutPlans";
+
+export {
+  isExerciseRecommendedForWorkout,
+  isWorkoutType,
+  MUSCLE_GROUPS,
+  type MuscleGroup,
+  type WorkoutType,
+} from "../../../mobile/lib/workoutPlans";
 
 ChartJS.register(
   CategoryScale,
@@ -26,22 +39,6 @@ ChartJS.register(
   Legend,
   Filler,
 );
-
-export type WorkoutType =
-  | "push"
-  | "pull"
-  | "legs"
-  | "upper"
-  | "lower"
-  | "arms"
-  | "rest";
-export type MuscleGroup =
-  | "chest"
-  | "back"
-  | "legs"
-  | "shoulders"
-  | "arms"
-  | "core";
 
 export type Exercise = {
   id: string;
@@ -147,23 +144,9 @@ export type ProfileState = {
   weightLogs: BodyWeightLog[];
 };
 
-export const MUSCLE_GROUPS: MuscleGroup[] = [
-  "chest",
-  "back",
-  "legs",
-  "shoulders",
-  "arms",
-  "core",
-];
-
-export const WORKOUT_PLANS = [
-  { type: "push" as const, label: "Push", short: "P" },
-  { type: "pull" as const, label: "Pull", short: "P" },
-  { type: "legs" as const, label: "Legs", short: "L" },
-  { type: "upper" as const, label: "Upper Body", short: "U" },
-  { type: "lower" as const, label: "Lower", short: "L" },
-  { type: "arms" as const, label: "Arms", short: "A" },
-];
+export const WORKOUT_PLANS = sharedWorkoutPlans.map(({ type, label, emoji }) => ({
+  type, label, short: emoji,
+}));
 
 export function id(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -214,41 +197,11 @@ export function formatWorkoutType(type: WorkoutType) {
   return WORKOUT_PLANS.find((plan) => plan.type === type)?.label || "Workout";
 }
 
-export function isWorkoutType(value: unknown): value is WorkoutType {
-  return (
-    value === "push" ||
-    value === "pull" ||
-    value === "legs" ||
-    value === "upper" ||
-    value === "lower" ||
-    value === "arms" ||
-    value === "rest"
-  );
-}
-
 export function formatMuscleGroup(group: string) {
   return group
     .split(/[\s_-]+/)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(" ");
-}
-
-const SPLIT_MUSCLE_GROUPS: Record<Exclude<WorkoutType, "rest">, MuscleGroup[]> = {
-  push: ["chest", "back", "shoulders", "arms"],
-  pull: ["chest", "back", "shoulders", "arms"],
-  legs: ["legs", "core"],
-  upper: ["chest", "back", "shoulders", "arms"],
-  lower: ["legs", "arms", "core"],
-  arms: ["arms"],
-};
-
-export function isExerciseRecommendedForWorkout(
-  exercise: Exercise,
-  type: WorkoutType,
-) {
-  if (type === "rest") return false;
-
-  return SPLIT_MUSCLE_GROUPS[type].includes(exercise.muscle_group);
 }
 
 export function noteLines(notes: string) {

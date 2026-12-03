@@ -16,6 +16,8 @@ export type Nap = { started_at: string; ended_at: string };
 export type SleepEntry = {
   id?: string;
   log_date: string;
+  night_cutoff_minutes?: number;
+  is_primary_night_log?: boolean;
   time_zone: string;
   bedtime_at: string | null;
   sleep_onset_at: string | null;
@@ -29,6 +31,30 @@ export type SleepEntry = {
 };
 
 export type SleepLog = SleepEntry & { id: string };
+
+export const DEFAULT_SLEEP_CUTOFF_MINUTES = 6 * 60;
+
+export function sleepCutoffMinutes(clock: string) {
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(clock)) return null;
+  return Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3));
+}
+
+export function shiftSleepDate(day: string, amount: number) {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + amount);
+  return date.toISOString().slice(0, 10);
+}
+
+export function sleepNightFromLocalTime(localTime: string, cutoff = DEFAULT_SLEEP_CUTOFF_MINUTES) {
+  const [day, clock = ""] = localTime.trim().split(" ");
+  const minutes = sleepCutoffMinutes(clock);
+  if (minutes === null || !isSleepDate(day)) return null;
+  return minutes < cutoff ? shiftSleepDate(day, -1) : day;
+}
+
+export function sleepNightDate(start: string, zone: string, cutoff = DEFAULT_SLEEP_CUTOFF_MINUTES) {
+  return sleepNightFromLocalTime(sleepLocalTime(start, zone), cutoff)!;
+}
 
 export function formatMinutes(minutes: number | null) {
   return minutes === null ? "Unknown" : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;

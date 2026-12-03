@@ -96,7 +96,7 @@ export default function WorkoutsPage() {
           Start Training
         </p>
         <h2>Choose today&apos;s workout split</h2>
-        <p>Select Push, Pull, Legs, Upper Body, Lower, or Arms before starting.</p>
+        <p>Choose a split before starting your workout.</p>
 
         {todayWorkout ? (
           <div className="panel">

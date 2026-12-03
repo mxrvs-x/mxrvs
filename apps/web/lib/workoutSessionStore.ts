@@ -1,4 +1,5 @@
 import type { WorkoutSet, WorkoutType } from "@/app/components/shared";
+import { isWorkoutType } from "../../mobile/lib/workoutPlans";
 
 export const ACTIVE_WORKOUT_SESSION_KEY = "mxrvs-web-active-workout-session";
 
@@ -18,20 +19,6 @@ export type StoredWorkoutSession = WorkoutClock & {
   sets: WorkoutSet[];
   notes: string;
 };
-
-const WORKOUT_TYPES: WorkoutType[] = [
-  "push",
-  "pull",
-  "legs",
-  "upper",
-  "lower",
-  "arms",
-  "rest",
-];
-
-function isWorkoutType(value: unknown): value is WorkoutType {
-  return WORKOUT_TYPES.includes(value as WorkoutType);
-}
 
 function finiteNumber(value: unknown, fallback = 0) {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
