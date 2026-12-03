@@ -252,7 +252,7 @@ export default function WorkoutIndexScreen() {
         </Text>
 
         <Text style={{ color: theme.colors.textInverse, marginTop: 8 }}>
-          Select Push, Pull, Legs, Upper Body, Lower, or Arms before starting.
+          Choose a split before starting your workout.
         </Text>
       </View>
 

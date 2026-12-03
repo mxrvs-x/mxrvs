@@ -55,22 +55,19 @@ class StepCounterService : Service(), SensorEventListener {
       ((SystemClock.elapsedRealtimeNanos() - event.timestamp) / 1_000_000L)
         .coerceAtLeast(0L)
     val eventWallTimeMs = System.currentTimeMillis() - elapsedSinceEventMs
-    val countSteps = !StepTrackerStore.isInVehicle(this)
     val delta =
       when (event.sensor.type) {
         Sensor.TYPE_STEP_COUNTER ->
           StepTrackerStore.recordSensorTotal(
             this,
             event.values[0].toInt(),
-            eventWallTimeMs,
-            countSteps
+            eventWallTimeMs
           )
         Sensor.TYPE_STEP_DETECTOR ->
           StepTrackerStore.recordDetectedSteps(
             this,
             event.values[0].toInt().coerceAtLeast(1),
-            eventWallTimeMs,
-            countSteps
+            eventWallTimeMs
           )
         else -> 0
       }

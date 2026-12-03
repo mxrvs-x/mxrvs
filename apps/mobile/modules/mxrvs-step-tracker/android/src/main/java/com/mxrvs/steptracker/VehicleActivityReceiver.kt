@@ -11,6 +11,8 @@ import com.google.android.gms.location.DetectedActivity
 
 class VehicleActivityReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
+    if (!StepTrackerStore.isEnabled(context)) return
+
     if (ActivityTransitionResult.hasResult(intent)) {
       handleTransitionResult(context, intent)
       return
@@ -35,27 +37,31 @@ class VehicleActivityReceiver : BroadcastReceiver() {
         val inVehicle =
           event.transitionType == ActivityTransition.ACTIVITY_TRANSITION_ENTER
 
-        StepTrackerStore.setInVehicle(context, inVehicle, eventWallTimeMs)
+        StepTrackerStore.setInVehicle(context, inVehicle, eventWallTimeMs, confirmed = true)
       }
   }
 
   private fun handleCurrentActivityResult(context: Context, intent: Intent) {
     val result = ActivityRecognitionResult.extractResult(intent) ?: return
-    val activity = result.mostProbableActivity
-    if (activity.confidence < MIN_CONFIDENCE) return
-
-    when (activity.type) {
-      DetectedActivity.IN_VEHICLE ->
-        StepTrackerStore.setInVehicle(context, true, result.time)
-      DetectedActivity.ON_FOOT,
-      DetectedActivity.WALKING,
-      DetectedActivity.RUNNING,
-      DetectedActivity.ON_BICYCLE ->
-        StepTrackerStore.setInVehicle(context, false, result.time)
-    }
+    val vehicleConfidence = result.getActivityConfidence(DetectedActivity.IN_VEHICLE)
+    val pedestrianConfidence = maxOf(
+      result.getActivityConfidence(DetectedActivity.ON_FOOT),
+      result.getActivityConfidence(DetectedActivity.WALKING),
+      result.getActivityConfidence(DetectedActivity.RUNNING)
+    )
+    StepTrackerStore.recordActivitySample(
+      context,
+      vehicle = vehicleConfidence >= MIN_VEHICLE_CONFIDENCE &&
+        vehicleConfidence >= pedestrianConfidence,
+      walking = pedestrianConfidence >= MIN_PEDESTRIAN_CONFIDENCE &&
+        vehicleConfidence < MAX_VEHICLE_CONFIDENCE_WHILE_WALKING,
+      sampledAt = result.time
+    )
   }
 
   companion object {
-    private const val MIN_CONFIDENCE = 60
+    private const val MIN_VEHICLE_CONFIDENCE = 60
+    private const val MIN_PEDESTRIAN_CONFIDENCE = 80
+    private const val MAX_VEHICLE_CONFIDENCE_WHILE_WALKING = 30
   }
 }

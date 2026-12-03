@@ -711,7 +711,7 @@ export default function WorkoutSessionPage() {
                 <p className="muted">
                   {splitChosen
                     ? "Add exercises for these muscle groups in setup first."
-                    : "Select Push, Pull, Legs, Upper Body, Lower, or Arms above."}
+                    : "Select a workout split above."}
                 </p>
               </div>
             ) : null}

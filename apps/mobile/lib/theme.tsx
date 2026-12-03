@@ -7,16 +7,9 @@ import React, {
   useState,
 } from "react";
 import { readSystemAppearance, subscribeSystemAppearance } from "./systemAppearance";
+import type { WorkoutType } from "./workoutPlans";
 
-export type SessionThemeKey =
-  | "default"
-  | "push"
-  | "pull"
-  | "legs"
-  | "upper"
-  | "lower"
-  | "arms"
-  | "rest";
+export type SessionThemeKey = "default" | WorkoutType;
 
 const shared = {
   spacing: {
@@ -59,6 +52,7 @@ const workoutColors = {
   upper: primaryFill,
   lower: primaryFill,
   arms: primaryFill,
+  full_body: primaryFill,
   rest: primaryFill,
 };
 

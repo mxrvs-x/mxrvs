@@ -10,11 +10,22 @@ import java.util.TimeZone
 
 internal object SleepWidgetStore {
   private const val OWNER = "owner"
+  private const val DEFAULT_CUTOFF_MINUTES = 360
 
   private fun preferences(context: Context) =
     context.getSharedPreferences("mxrvs_sleep_widget", Context.MODE_PRIVATE)
 
   private fun key(owner: String) = "recording:$owner"
+  private fun cutoffKey(owner: String) = "cutoff:$owner"
+
+  fun cutoff(context: Context, owner: String): Int =
+    preferences(context).getInt(cutoffKey(owner), DEFAULT_CUTOFF_MINUTES)
+
+  @Synchronized
+  fun setCutoff(context: Context, owner: String, cutoff: Int) {
+    require(cutoff in 0..1439)
+    check(preferences(context).edit().putInt(cutoffKey(owner), cutoff).commit())
+  }
 
   @Synchronized
   fun setOwner(context: Context, owner: String?, legacy: String?) {
@@ -57,6 +68,7 @@ internal object SleepWidgetStore {
       JSONObject().apply {
         put("startedAt", at)
         put("zone", TimeZone.getDefault().id)
+        put("cutoffMinutes", cutoff(context, owner))
         put("awakenings", JSONArray())
         put("awakeSince", JSONObject.NULL)
         put("finishedAt", JSONObject.NULL)

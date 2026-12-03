@@ -5,6 +5,7 @@ import { getCachedCreatineLogs, getOfflineCreatineLogs } from "@/lib/creatine";
 import { getCachedBodyWeightLogs, getOfflineBodyWeightLogs } from "@/lib/offlineWeight";
 import { supabase } from "@/lib/supabase";
 import { recordedSleepEntry } from "@/lib/sleepRecording";
+import { loadSleepRecording } from "@/lib/sleepRecordingStorage";
 import {
   configureLogReminders, getLastLogReminderUser, recordReminderLogChange, refreshLogReminders, setLogReminderUser,
 } from "@/lib/logReminders";
@@ -34,6 +35,7 @@ jest.mock("@/lib/offlineWeight", () => ({
   getOfflineBodyWeightLogs: jest.fn(),
 }));
 jest.mock("@/lib/supabase", () => ({ supabase: { from: jest.fn() } }));
+jest.mock("@/lib/sleepRecordingStorage", () => ({ loadSleepRecording: jest.fn() }));
 
 const fetchNetwork = NetInfo.fetch as jest.Mock;
 const getPermissions = Notifications.getPermissionsAsync as jest.Mock;
@@ -43,6 +45,7 @@ const cancel = Notifications.cancelScheduledNotificationAsync as jest.Mock;
 const from = supabase.from as jest.Mock;
 const remoteRows: Record<string, { date?: string; log_date?: string }[]> = {};
 const today = "2026-11-22";
+const previousNight = "2026-11-21";
 
 function todayHours(kind: string) {
   return [...pending.values()].flatMap(({ content, trigger }) => {
@@ -66,6 +69,7 @@ beforeEach(async () => {
   Object.keys(remoteRows).forEach((key) => delete remoteRows[key]);
   goOnline(false);
   getPermissions.mockResolvedValue({ granted: true });
+  (loadSleepRecording as jest.Mock).mockResolvedValue(null);
   (Notifications.getPresentedNotificationsAsync as jest.Mock).mockResolvedValue([]);
   (Notifications.getAllScheduledNotificationsAsync as jest.Mock).mockImplementation(async () => [...pending.values()]);
   schedule.mockImplementation(async (request: Notifications.NotificationRequestInput) => {
@@ -126,7 +130,7 @@ test("reconnection preserves pending alarms without replaying delivered or misse
   expect(todayHours("creatine")).toEqual([9, 21]);
 });
 
-test("an overnight sleep log cancels reminders on its wake date and deletion restores the future slot", async () => {
+test("saving the previous night cancels its reminders and deletion restores the future slot", async () => {
   await setLogReminderUser("user-1");
   const nine = new Date(2026, 10, 22, 9).getTime();
   pending.delete("mxrvs:user-1:sleep:" + nine);
@@ -135,18 +139,40 @@ test("an overnight sleep log cancels reminders on its wake date and deletion res
     startedAt: "2026-11-21T23:00:00Z", finishedAt: "2026-11-22T07:00:00Z",
     zone: "UTC", awakenings: [], awakeSince: null,
   });
-  expect(overnight?.log_date).toBe(today);
+  expect(overnight?.log_date).toBe(previousNight);
   await recordReminderLogChange("user-1", "sleep", { added: overnight?.log_date });
   expect(todayHours("sleep")).toEqual([]);
   expect([...pending.values()].some(({ content }) => content.data?.screen === "macros")).toBe(true);
 
-  await recordReminderLogChange("user-1", "sleep", { removed: today });
+  await recordReminderLogChange("user-1", "sleep", { removed: previousNight });
   expect(todayHours("sleep")).toEqual([21]);
+});
+
+test("pairs both reminders with the previous night and skips a foreground reminder during that recording", async () => {
+  configureLogReminders();
+  await setLogReminderUser("user-1");
+  const morning = new Date(2026, 10, 22, 9).getTime();
+  const evening = new Date(2026, 10, 22, 21).getTime();
+  const request = pending.get("mxrvs:user-1:sleep:" + morning);
+  expect(request?.content.data).toMatchObject({ logDate: previousNight, sleepNight: true });
+  expect(pending.get("mxrvs:user-1:sleep:" + evening)?.content.data?.logDate).toBe(previousNight);
+
+  (loadSleepRecording as jest.Mock).mockResolvedValue(JSON.stringify({
+    startedAt: "2026-11-22T01:30:00Z", zone: "UTC", finishedAt: null,
+  }));
+  jest.setSystemTime(morning);
+  const { handleNotification } = (Notifications.setNotificationHandler as jest.Mock).mock.calls[0][0];
+  await expect(handleNotification({ request })).resolves.toMatchObject({ shouldShowBanner: false });
+
+  (loadSleepRecording as jest.Mock).mockResolvedValue(JSON.stringify({
+    startedAt: "2026-11-22T01:30:00Z", zone: "UTC", finishedAt: "2026-11-22T09:00:00Z",
+  }));
+  await expect(handleNotification({ request })).resolves.toMatchObject({ shouldShowBanner: true });
 });
 
 test("remote logs stay known offline and pending writes suppress same-day weight and creatine reminders", async () => {
   goOnline(true);
-  remoteRows.sleep_logs = [{ log_date: today }];
+  remoteRows.sleep_logs = [{ log_date: previousNight }];
   await setLogReminderUser("user-1");
   expect(todayHours("sleep")).toEqual([]);
 
@@ -228,7 +254,7 @@ test("recording a log removes its displayed reminder and leaves other notificati
 
 test("a dropped connection during the sleep query preserves the locally known log", async () => {
   goOnline(true);
-  remoteRows.sleep_logs = [{ log_date: today }];
+  remoteRows.sleep_logs = [{ log_date: previousNight }];
   await setLogReminderUser("user-1");
   const normalQuery = from.getMockImplementation();
   from.mockImplementation((table: string) => {

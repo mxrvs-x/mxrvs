@@ -12,6 +12,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Calendar
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -139,6 +140,43 @@ class StepTrackerStoreTest {
     assertTrue(StepTrackerStore.isInVehicle(context, 2_000L))
     assertFalse(StepTrackerStore.isInVehicle(context, 5 * 60 * 1000L + 1_001L))
     assertFalse(StepTrackerStore.isInVehicle(context, 5 * 60 * 1000L + 2_000L))
+  }
+
+  @Test
+  fun `keeps a confirmed ride through a single walking sample and ignores older activity updates`() {
+    val enteredAt = 1_000L
+    StepTrackerStore.setInVehicle(context, true, enteredAt, confirmed = true)
+    val duringRide = enteredAt + 6 * 60_000L
+
+    StepTrackerStore.recordActivitySample(context, vehicle = false, walking = true, sampledAt = duringRide)
+    assertTrue(StepTrackerStore.isInVehicle(context, duringRide))
+    StepTrackerStore.recordActivitySample(context, vehicle = false, walking = false, sampledAt = duringRide + 5_000L)
+    StepTrackerStore.recordActivitySample(context, vehicle = false, walking = true, sampledAt = duringRide + 15_000L)
+    assertTrue(StepTrackerStore.isInVehicle(context, duringRide + 15_000L))
+    StepTrackerStore.recordActivitySample(context, vehicle = false, walking = true, sampledAt = duringRide + 30_000L)
+    StepTrackerStore.recordActivitySample(context, vehicle = true, walking = false, sampledAt = duringRide + 20_000L)
+    assertFalse(StepTrackerStore.isInVehicle(context, duringRide + 30_001L))
+  }
+
+  @Test
+  fun `discards a mixed counter batch and delayed detector event after exiting a vehicle`() {
+    val start = Calendar.getInstance().apply {
+      set(Calendar.HOUR_OF_DAY, 12)
+      set(Calendar.MINUTE, 0)
+      set(Calendar.SECOND, 0)
+      set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    StepTrackerStore.recordSensorTotal(context, 100, start)
+    assertEquals(5, StepTrackerStore.recordSensorTotal(context, 105, start + 1_000L))
+    StepTrackerStore.setInVehicle(context, true, start + 2_000L, confirmed = true)
+    assertEquals(0, StepTrackerStore.recordSensorTotal(context, 120, start + 5_000L))
+    StepTrackerStore.setInVehicle(context, false, start + 10_000L, confirmed = true)
+
+    assertEquals(0, StepTrackerStore.recordDetectedSteps(context, 1, start + 9_000L))
+    assertEquals(0, StepTrackerStore.recordSensorTotal(context, 135, start + 11_000L))
+    assertEquals(3, StepTrackerStore.recordSensorTotal(context, 138, start + 13_000L))
+    assertEquals(1, StepTrackerStore.recordDetectedSteps(context, 1, start + 14_000L))
+    assertEquals(9, StepTrackerStore.getSteps(context))
   }
 
   @Test

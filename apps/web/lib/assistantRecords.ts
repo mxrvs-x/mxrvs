@@ -1,10 +1,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { isSleepDate, summarizeSleep, type SleepEntry } from "../../mobile/lib/sleep";
+import { isSleepDate, sleepLocalTime, summarizeSleep, type SleepEntry } from "../../mobile/lib/sleep";
+import { REST_PLAN, WORKOUT_PLANS } from "../../mobile/lib/workoutPlans";
 
 const MAX_ROWS = 500;
 const MAX_DETAILS = 14;
 const MAX_SETS_PER_WORKOUT = 20;
-const workoutSplits = ["push", "pull", "legs", "upper", "lower", "arms", "rest"];
+const workoutSplits: string[] = [...WORKOUT_PLANS, REST_PLAN].map((plan) => plan.type);
 
 const datasets = {
   workouts: {
@@ -97,10 +98,10 @@ export const recordsTool = {
             required: ["dataset"],
             additionalProperties: false,
             properties: {
-              dataset: { type: "string", enum: Object.keys(datasets), description: "activity is daily pedometer totals. cardio is logged walk/run sessions. exercise is workout sets, including average load across all sets or a named exercise. workouts is session duration and recovery scores. profile returns the latest logged height and accepts no date filters." },
+              dataset: { type: "string", enum: Object.keys(datasets), description: "activity is daily pedometer totals. cardio is logged walk/run sessions. exercise is workout sets, including average load across all sets or a named exercise. workouts is session duration and recovery scores. sleep filters by the stored night date and returns clock times in each log's recorded timezone. profile returns the latest logged height and accepts no date filters." },
               from: { type: "string", description: "Inclusive start date in YYYY-MM-DD. Omit for all historical dates." },
               through: { type: "string", description: "Inclusive end date in YYYY-MM-DD. Omit for all dates." },
-              type: { type: "string", description: "Optional workout split (push, pull, legs, upper, lower, arms, rest) or cardio type (walking, running)." },
+              type: { type: "string", description: `Optional workout split (${workoutSplits.join(", ")}; Full Body is full_body) or cardio type (walking, running).` },
               exercise: { type: "string", description: "Optional name filter for the exercise dataset, e.g. bench press. Omit to search sets across all exercises." },
               highest: { type: "string", description: "Optional metric to sort highest first. For an exercise PR use weight_kg (ties by reps), or reps for a rep record. For cardio use distance_km, steps, or duration_seconds. For non-ranked requests omit this field." },
               bodyweight_only: { type: "boolean", description: "For exercise queries only. Set to true when the user specifically asks for sets recorded at 0 kg." },
@@ -140,11 +141,9 @@ function compactRows(dataset: Dataset, rows: Row[]): Row[] {
     const entry = row as SleepEntry;
     const summary = summarizeSleep(entry);
     return {
-      log_date: entry.log_date, time_zone: entry.time_zone, bedtime_at: entry.bedtime_at,
-      sleep_onset_at: entry.sleep_onset_at, onset_approximate: entry.onset_approximate, final_wake_at: entry.final_wake_at,
+      ...row,
       total_sleep_minutes: summary.total, total_kind: summary.totalLabel, overnight_minutes: summary.overnight,
       deducted_awake_minutes: summary.awake, nap_minutes: summary.naps, awakenings_reported: summary.awakenings,
-      awakenings: entry.sleep_awakenings, naps: entry.sleep_naps,
     };
   });
   if (dataset === "workouts") return rows.map(({ workout_sets, ...row }) => {
@@ -156,6 +155,37 @@ function compactRows(dataset: Dataset, rows: Row[]): Row[] {
     };
   });
   return rows;
+}
+
+function localizeSleepDetails(row: Row) {
+  const {
+    bedtime_at, sleep_onset_at, final_wake_at, sleep_awakenings, sleep_naps,
+    ...details
+  } = row as SleepEntry & Row;
+  const local = (timestamp: string | null) => {
+    if (!timestamp || !details.time_zone) return null;
+    try {
+      return sleepLocalTime(timestamp, details.time_zone);
+    } catch {
+      return null;
+    }
+  };
+
+  return {
+    ...details,
+    bedtime_local: local(bedtime_at),
+    sleep_onset_local: local(sleep_onset_at),
+    final_wake_local: local(final_wake_at),
+    awakenings: sleep_awakenings.map(({ woke_at, resumed_at, ...awakening }) => ({
+      ...awakening,
+      woke_local: local(woke_at),
+      resumed_local: local(resumed_at),
+    })),
+    naps: sleep_naps.map(({ started_at, ended_at }) => ({
+      started_local: local(started_at),
+      ended_local: local(ended_at),
+    })),
+  };
 }
 
 function summarizeMetrics(rows: Row[], metrics: readonly string[]) {
@@ -200,6 +230,7 @@ async function loadRecords(client: SupabaseClient, userId: string, input: Record
   const databaseRanked = Boolean(input.highest && input.dataset !== "sleep");
   const limit = input.dataset === "profile" ? 1 : databaseRanked ? MAX_DETAILS : MAX_ROWS;
   let query = client.from(config.table).select(config.columns, { count: "exact" }).eq("user_id", userId);
+  if (input.dataset === "sleep") query = query.eq("is_primary_night_log", true);
   if (input.from) query = query.gte(config.date, input.from);
   if (input.through) query = query.lte(config.date, input.through);
   if (input.type && "typeColumn" in config) query = query.eq(config.typeColumn, input.type);
@@ -248,7 +279,7 @@ async function loadRecords(client: SupabaseClient, userId: string, input: Record
       ...(input.dataset === "exercise" ? summarizeSetLoads(rows) : {}),
     },
     detailRowsShown: details.length,
-    rows: details,
+    rows: input.dataset === "sleep" ? details.map(localizeSleepDetails) : details,
   };
 }
 

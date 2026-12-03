@@ -18,18 +18,22 @@ internal object StepTrackerStore {
   private const val KEY_DATE = "activity_date"
   private const val KEY_STEPS = "daily_steps"
   private const val KEY_SENSOR_TOTAL = "last_sensor_total"
+  private const val KEY_SENSOR_TIME = "last_sensor_time"
   private const val KEY_WEIGHT_KG = "weight_kg"
   private const val KEY_HEIGHT_CM = "height_cm"
   private const val KEY_LAST_WIDGET_STEPS = "last_widget_steps"
   private const val KEY_LAST_WIDGET_UPDATE = "last_widget_update"
   private const val KEY_IN_VEHICLE = "in_vehicle"
   private const val KEY_VEHICLE_UPDATED_AT = "vehicle_updated_at"
+  private const val KEY_VEHICLE_CONFIRMED = "vehicle_confirmed"
+  private const val KEY_VEHICLE_EXIT_AT = "vehicle_exit_at"
+  private const val KEY_ACTIVITY_SAMPLE_AT = "activity_sample_at"
+  private const val KEY_WALKING_SAMPLE_AT = "walking_sample_at"
   private const val KEY_ARCHIVED_ACTIVITIES = "archived_activities"
 
-  // Current activity normally refreshes this every 15 seconds. If Android or
-  // Google Play services stops delivering updates, an old vehicle transition
-  // must not suppress real walking steps forever.
   private const val VEHICLE_STATE_MAX_AGE_MS = 5 * 60 * 1000L
+  private const val VEHICLE_TRANSITION_MAX_AGE_MS = 15 * 60 * 1000L
+  private const val WALKING_SAMPLE_WINDOW_MS = 60_000L
 
   private const val DEFAULT_STRIDE_METERS = 0.762
   private const val STRIDE_HEIGHT_RATIO = 0.415
@@ -68,6 +72,10 @@ internal object StepTrackerStore {
     countSteps: Boolean = true
   ): Int {
     val storage = prefs(context)
+    val previousSensorTime = storage.getLong(KEY_SENSOR_TIME, 0L)
+    if (eventTimeMs < previousSensorTime && previousSensorTime <= System.currentTimeMillis()) {
+      return 0
+    }
     val today = todayKey()
     val eventDate = todayKey(Date(eventTimeMs))
     val storedDate = storage.getString(KEY_DATE, null)
@@ -78,44 +86,21 @@ internal object StepTrackerStore {
     val previousSteps =
       if (storedDate == today) storage.getInt(KEY_STEPS, 0) else 0
 
-    if (previousSensorTotal < 0) {
-      storage.edit()
-        .putString(KEY_DATE, today)
-        .putInt(KEY_STEPS, previousSteps)
-        .putInt(KEY_SENSOR_TOTAL, sensorTotal)
-        .apply()
-      return 0
-    }
-
-    // A delayed sensor event from before midnight establishes the new baseline
-    // but must not be added to the new day's total.
-    if (eventDate != today) {
-      storage.edit()
-        .putString(KEY_DATE, today)
-        .putInt(KEY_STEPS, previousSteps)
-        .putInt(KEY_SENSOR_TOTAL, sensorTotal)
-        .apply()
-      return 0
-    }
-
-    if (!countSteps) {
-      storage.edit()
-        .putString(KEY_DATE, today)
-        .putInt(KEY_STEPS, previousSteps)
-        .putInt(KEY_SENSOR_TOTAL, sensorTotal)
-        .apply()
-      return 0
-    }
-
+    val suppressedThrough = vehicleSuppressedThrough(storage)
+    // A cumulative sample that straddles the end of a ride can still include
+    // vehicle motion. Use that sample as the new baseline.
     val delta =
-      if (sensorTotal >= previousSensorTotal) sensorTotal - previousSensorTotal
-      else 0 // The hardware counter reset after a phone reboot.
+      if (previousSensorTotal >= 0 && sensorTotal >= previousSensorTotal &&
+        eventDate == today && countSteps && eventTimeMs > suppressedThrough &&
+        previousSensorTime >= suppressedThrough
+      ) sensorTotal - previousSensorTotal else 0
     val nextSteps = max(0, previousSteps + delta)
 
     storage.edit()
       .putString(KEY_DATE, today)
       .putInt(KEY_STEPS, nextSteps)
       .putInt(KEY_SENSOR_TOTAL, sensorTotal)
+      .putLong(KEY_SENSOR_TIME, eventTimeMs)
       .apply()
 
     return delta
@@ -140,7 +125,8 @@ internal object StepTrackerStore {
     val previousSteps =
       if (storedDate == today) storage.getInt(KEY_STEPS, 0) else 0
     val acceptedSteps =
-      if (eventDate == today && countSteps) detectedSteps.coerceAtLeast(0) else 0
+      if (eventDate == today && countSteps && eventTimeMs > vehicleSuppressedThrough(storage))
+        detectedSteps.coerceAtLeast(0) else 0
     val nextSteps = max(0, previousSteps + acceptedSteps)
 
     storage.edit()
@@ -168,29 +154,54 @@ internal object StepTrackerStore {
     editor.apply()
   }
 
-  fun isInVehicle(
-    context: Context,
-    nowMs: Long = System.currentTimeMillis()
-  ): Boolean {
-    val storage = prefs(context)
-    if (!storage.getBoolean(KEY_IN_VEHICLE, false)) return false
-
+  private fun vehicleSuppressedThrough(storage: SharedPreferences): Long {
+    val exitedAt = storage.getLong(KEY_VEHICLE_EXIT_AT, 0L)
+    if (!storage.getBoolean(KEY_IN_VEHICLE, false)) return exitedAt
     val updatedAt = storage.getLong(KEY_VEHICLE_UPDATED_AT, 0L)
-    val isFresh = updatedAt > 0L && nowMs - updatedAt <= VEHICLE_STATE_MAX_AGE_MS
-    if (isFresh) return true
-
-    storage.edit()
-      .putBoolean(KEY_IN_VEHICLE, false)
-      .putLong(KEY_VEHICLE_UPDATED_AT, nowMs)
-      .apply()
-    return false
+    val ageLimit = if (storage.getBoolean(KEY_VEHICLE_CONFIRMED, false))
+      VEHICLE_TRANSITION_MAX_AGE_MS else VEHICLE_STATE_MAX_AGE_MS
+    return max(exitedAt, updatedAt + ageLimit)
   }
 
-  fun setInVehicle(context: Context, inVehicle: Boolean, updatedAt: Long) {
-    prefs(context).edit()
+  fun isInVehicle(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+    val storage = prefs(context)
+    return storage.getBoolean(KEY_IN_VEHICLE, false) && nowMs <= vehicleSuppressedThrough(storage)
+  }
+
+  @Synchronized
+  fun setInVehicle(context: Context, inVehicle: Boolean, updatedAt: Long, confirmed: Boolean = false) {
+    val storage = prefs(context)
+    if (updatedAt < storage.getLong(KEY_VEHICLE_UPDATED_AT, 0L)) return
+    val wasInVehicle = storage.getBoolean(KEY_IN_VEHICLE, false)
+    val alreadyConfirmed = storage.getBoolean(KEY_VEHICLE_CONFIRMED, false)
+    val editor = storage.edit()
       .putBoolean(KEY_IN_VEHICLE, inVehicle)
       .putLong(KEY_VEHICLE_UPDATED_AT, updatedAt)
-      .apply()
+      .putBoolean(KEY_VEHICLE_CONFIRMED, inVehicle && (confirmed || alreadyConfirmed))
+      .remove(KEY_WALKING_SAMPLE_AT)
+    if (wasInVehicle && !inVehicle) editor.putLong(KEY_VEHICLE_EXIT_AT, updatedAt)
+    editor.apply()
+  }
+
+  @Synchronized
+  fun recordActivitySample(context: Context, vehicle: Boolean, walking: Boolean, sampledAt: Long) {
+    val storage = prefs(context)
+    if (sampledAt <= storage.getLong(KEY_ACTIVITY_SAMPLE_AT, 0L) ||
+      sampledAt <= storage.getLong(KEY_VEHICLE_UPDATED_AT, 0L)) return
+
+    storage.edit().putLong(KEY_ACTIVITY_SAMPLE_AT, sampledAt).apply()
+    if (vehicle) {
+      setInVehicle(context, true, sampledAt)
+    } else if (walking && isInVehicle(context, sampledAt)) {
+      val previousWalking = storage.getLong(KEY_WALKING_SAMPLE_AT, 0L)
+      if (previousWalking > 0 && sampledAt - previousWalking <= WALKING_SAMPLE_WINDOW_MS) {
+        setInVehicle(context, false, sampledAt)
+      } else {
+        storage.edit().putLong(KEY_WALKING_SAMPLE_AT, sampledAt).apply()
+      }
+    } else {
+      storage.edit().remove(KEY_WALKING_SAMPLE_AT).apply()
+    }
   }
 
   @Synchronized

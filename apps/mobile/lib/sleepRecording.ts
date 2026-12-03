@@ -1,8 +1,9 @@
-import { sleepLocalTime, type SleepEntry } from "./sleep";
+import { DEFAULT_SLEEP_CUTOFF_MINUTES, sleepNightDate, type SleepEntry } from "./sleep";
 
 export type SleepRecording = {
   startedAt: string;
   zone: string;
+  cutoffMinutes?: number;
   awakenings: { wokeAt: string; resumedAt: string }[];
   awakeSince: string | null;
   finishedAt: string | null;
@@ -11,9 +12,11 @@ export type SleepRecording = {
 export function recordedSleepEntry(recording: SleepRecording): SleepEntry | null {
   const wake = recording.finishedAt;
   if (!wake) return null;
+  const cutoff = recording.cutoffMinutes ?? DEFAULT_SLEEP_CUTOFF_MINUTES;
 
   return {
-    log_date: sleepLocalTime(wake, recording.zone).slice(0, 10),
+    log_date: sleepNightDate(recording.startedAt, recording.zone, cutoff),
+    night_cutoff_minutes: cutoff,
     time_zone: recording.zone,
     bedtime_at: recording.startedAt,
     sleep_onset_at: recording.startedAt,

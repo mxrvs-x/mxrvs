@@ -5,6 +5,7 @@ export type WorkoutType =
   | "upper"
   | "lower"
   | "arms"
+  | "full_body"
   | "rest";
 
 export type MuscleGroup =
@@ -46,6 +47,7 @@ export const WORKOUT_PLANS: WorkoutPlan[] = [
   { type: "upper", label: "Upper Body", emoji: "U" },
   { type: "lower", label: "Lower", emoji: "L" },
   { type: "arms", label: "Arms", emoji: "A" },
+  { type: "full_body", label: "Full Body", emoji: "FB" },
 ];
 
 export const REST_PLAN: WorkoutPlan = {
@@ -54,16 +56,8 @@ export const REST_PLAN: WorkoutPlan = {
   emoji: "R",
 };
 
-export function isWorkoutType(value?: string | string[]): value is WorkoutType {
-  return (
-    value === "push" ||
-    value === "pull" ||
-    value === "legs" ||
-    value === "upper" ||
-    value === "lower" ||
-    value === "arms" ||
-    value === "rest"
-  );
+export function isWorkoutType(value?: unknown): value is WorkoutType {
+  return value === "rest" || WORKOUT_PLANS.some((plan) => plan.type === value);
 }
 
 export function isMuscleGroup(value: unknown): value is MuscleGroup {
@@ -96,10 +90,11 @@ const SPLIT_MUSCLE_GROUPS: Record<Exclude<WorkoutType, "rest">, MuscleGroup[]> =
   upper: ["chest", "back", "shoulders", "arms"],
   lower: ["legs", "arms", "core"],
   arms: ["arms"],
+  full_body: MUSCLE_GROUPS,
 };
 
 export function isExerciseRecommendedForWorkout(
-  exercise: WorkoutExerciseMeta,
+  exercise: Pick<WorkoutExerciseMeta, "muscle_group">,
   type: WorkoutType,
 ) {
   if (type === "rest") return false;

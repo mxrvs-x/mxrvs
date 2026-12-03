@@ -10,7 +10,7 @@ export default function SleepReports() {
 
 function Report() {
   const router = useRouter();
-  const logs = useSleepLogs(supabase, 1, REPORT_LOG_LIMIT);
+  const logs = useSleepLogs(supabase, 1, REPORT_LOG_LIMIT, "", true, true);
   return <LogReportScreen title="Sleep reports" report={sleepReport(logs.rows)} loading={logs.loading}
     error={logs.error} refresh={logs.refresh} back={() => router.replace("/sleep")} />;
 }

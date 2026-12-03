@@ -21,6 +21,14 @@ class MxrvsStepTrackerModule : Module() {
       SleepWidgetStore.read(context, owner)
     }
 
+    AsyncFunction("setSleepCutoffAsync") { owner: String, cutoff: Int ->
+      SleepWidgetStore.setCutoff(context, owner, cutoff)
+    }
+
+    AsyncFunction("getSleepCutoffAsync") { owner: String ->
+      SleepWidgetStore.cutoff(context, owner)
+    }
+
     AsyncFunction("replaceSleepRecordingAsync") { owner: String, expected: String?, next: String? ->
       val saved = SleepWidgetStore.replace(context, owner, expected, next)
       if (saved) SleepWidgetProvider.updateAll(context)

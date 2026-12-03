@@ -54,14 +54,14 @@ describe("web workout session persistence", () => {
     Reflect.deleteProperty(globalThis, "window");
   });
 
-  it("restores an Arms workout session", () => {
+  it.each(["arms", "full_body"] as const)("restores a %s workout session", (selectedType) => {
     const { values } = installWindow();
     values.set(
       ACTIVE_WORKOUT_SESSION_KEY,
-      JSON.stringify(session({ selectedType: "arms" })),
+      JSON.stringify(session({ selectedType })),
     );
 
-    expect(readStoredWorkoutSession()?.selectedType).toBe("arms");
+    expect(readStoredWorkoutSession()?.selectedType).toBe(selectedType);
   });
 
   it("returns null during server rendering", () => {

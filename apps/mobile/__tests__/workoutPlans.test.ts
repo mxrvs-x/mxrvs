@@ -1,4 +1,5 @@
 import {
+  MUSCLE_GROUPS,
   dedupeExercisesByMuscleGroup,
   formatMuscleGroup,
   formatWorkoutType,
@@ -21,7 +22,7 @@ const exercise = (
 });
 
 describe("workout plan validation and formatting", () => {
-  it.each(["push", "pull", "legs", "upper", "lower", "arms", "rest"])(
+  it.each(["push", "pull", "legs", "upper", "lower", "arms", "full_body", "rest"])(
     "accepts the %s workout type",
     (type) => {
       expect(isWorkoutType(type)).toBe(true);
@@ -44,6 +45,7 @@ describe("workout plan validation and formatting", () => {
   it("returns and formats known plans", () => {
     expect(getWorkoutPlan("lower").label).toBe("Lower");
     expect(getWorkoutPlan("arms").label).toBe("Arms");
+    expect(formatWorkoutType("full_body")).toBe("Full Body");
     expect(getWorkoutPlan("rest").label).toBe("Rest");
     expect(formatWorkoutType("pull")).toBe("Pull");
   });
@@ -55,6 +57,12 @@ describe("workout plan validation and formatting", () => {
 });
 
 describe("exercise recommendations", () => {
+  it("includes every supported muscle group in Full Body", () => {
+    for (const muscle_group of MUSCLE_GROUPS) {
+      expect(isExerciseRecommendedForWorkout(exercise({ muscle_group }), "full_body")).toBe(true);
+    }
+  });
+
   it("matches the primary muscle groups for each split", () => {
     expect(
       isExerciseRecommendedForWorkout(
