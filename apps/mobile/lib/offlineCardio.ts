@@ -1,3 +1,5 @@
+import { mobileAssistantEndpoint } from "@/lib/assistantEndpoint";
+import { requestSessionCalories } from "@/lib/sessionEnergy";
 import { supabase } from "@/lib/supabase";
 import { getOfflineUserId } from "@/lib/offlineUser";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -21,7 +23,7 @@ export type OfflineCardioSession = {
   distance_km: number;
   duration_seconds: number;
   steps: number;
-  calories_burned: number;
+  calories_burned: number | null;
   avg_heart_rate: number | null;
   notes: string | null;
   route: any[] | null;
@@ -32,6 +34,13 @@ export type OfflineCardioSession = {
 export type CachedCardioSession = Omit<OfflineCardioSession, "temp_id"> & {
   id: string;
 };
+
+export function estimateCardioSubmission(session: Pick<OfflineCardioSession,
+  "user_id" | "session_date" | "cardio_type" | "duration_seconds" | "distance_km">) {
+  return requestSessionCalories(supabase, mobileAssistantEndpoint(), session.user_id, {
+    kind: session.cardio_type, date: session.session_date, durationSeconds: session.duration_seconds, distanceKm: session.distance_km,
+  });
+}
 
 export async function isOnline() {
   const state = await NetInfo.fetch();
@@ -202,7 +211,8 @@ async function runOfflineCardioSync(): Promise<SyncResult> {
       continue;
     }
 
-    const { error } = await supabase.from("cardio_sessions").insert(payload);
+    const calories = payload.calories_burned ?? await estimateCardioSubmission(payload);
+    const { error } = await supabase.from("cardio_sessions").insert({ ...payload, calories_burned: calories });
 
     if (!error) {
       await removeOfflineCardioSession(temp_id);

@@ -92,15 +92,16 @@ class StepTrackerStoreTest {
 
   @Test
   fun `re-archiving a date replaces its checkpoint and removal respects newer steps`() {
+    StepTrackerStore.setOwner(context, "user-1")
     StepTrackerStore.setBodyMetrics(context, 70.0, 180.0)
     StepTrackerStore.recordSensorTotal(context, 100)
     StepTrackerStore.recordSensorTotal(context, 110)
-    StepTrackerStore.archiveCurrentActivity(context)
+    StepTrackerStore.archiveCurrentActivity(context, "user-1")
 
     StepTrackerStore.recordSensorTotal(context, 115)
-    StepTrackerStore.archiveCurrentActivity(context)
+    StepTrackerStore.archiveCurrentActivity(context, "user-1")
 
-    val archived = StepTrackerStore.getArchivedActivities(context)
+    val archived = StepTrackerStore.getArchivedActivities(context, "user-1")
     assertEquals(1, archived.size)
     assertEquals(StepTrackerStore.todayKey(), archived[0]["activityDate"])
     assertEquals(15, archived[0]["steps"])
@@ -109,17 +110,45 @@ class StepTrackerStoreTest {
 
     StepTrackerStore.removeArchivedActivity(
       context,
+      "user-1",
       StepTrackerStore.todayKey(),
       syncedSteps = 10
     )
-    assertEquals(1, StepTrackerStore.getArchivedActivities(context).size)
+    assertEquals(1, StepTrackerStore.getArchivedActivities(context, "user-1").size)
 
     StepTrackerStore.removeArchivedActivity(
       context,
+      "user-1",
       StepTrackerStore.todayKey(),
       syncedSteps = 15
     )
-    assertTrue(StepTrackerStore.getArchivedActivities(context).isEmpty())
+    assertTrue(StepTrackerStore.getArchivedActivities(context, "user-1").isEmpty())
+  }
+
+  @Test
+  fun `keeps current steps and archives separate across account switches`() {
+    StepTrackerStore.recordSensorTotal(context, 10)
+    StepTrackerStore.recordSensorTotal(context, 15)
+    StepTrackerStore.setOwner(context, "user-1")
+    assertEquals(0, StepTrackerStore.getSteps(context))
+    assertTrue(StepTrackerStore.getArchivedActivities(context, "user-1").isEmpty())
+
+    StepTrackerStore.recordSensorTotal(context, 100)
+    StepTrackerStore.recordSensorTotal(context, 110)
+    StepTrackerStore.setOwner(context, "user-2")
+    assertEquals(0, StepTrackerStore.getSteps(context))
+    assertEquals(10, StepTrackerStore.getArchivedActivities(context, "user-1").single()["steps"])
+    assertTrue(StepTrackerStore.getArchivedActivities(context, "user-2").isEmpty())
+
+    StepTrackerStore.recordSensorTotal(context, 115)
+    StepTrackerStore.recordSensorTotal(context, 120)
+    StepTrackerStore.archiveCurrentActivity(context, "user-2")
+    StepTrackerStore.removeArchivedActivity(context, "user-2", StepTrackerStore.todayKey(), 5)
+    assertEquals(10, StepTrackerStore.getArchivedActivities(context, "user-1").single()["steps"])
+
+    StepTrackerStore.setOwner(context, "user-1")
+    assertEquals(10, StepTrackerStore.getSteps(context))
+    assertEquals(0, StepTrackerStore.recordSensorTotal(context, 125))
   }
 
   @Test

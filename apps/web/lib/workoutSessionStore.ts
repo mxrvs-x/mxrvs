@@ -1,7 +1,8 @@
 import type { WorkoutSet, WorkoutType } from "@/app/components/shared";
 import { isWorkoutType } from "../../mobile/lib/workoutPlans";
 
-export const ACTIVE_WORKOUT_SESSION_KEY = "mxrvs-web-active-workout-session";
+export const activeWorkoutSessionKey = (userId: string) =>
+  `mxrvs-web-active-workout-session:${userId}`;
 
 export type WorkoutClock = {
   elapsedSeconds: number;
@@ -38,11 +39,11 @@ export function getWorkoutTimers(clock: WorkoutClock, paused: boolean, now: numb
   };
 }
 
-export function readStoredWorkoutSession() {
+export function readStoredWorkoutSession(userId: string) {
   if (typeof window === "undefined") return null;
 
   try {
-    const raw = window.localStorage.getItem(ACTIVE_WORKOUT_SESSION_KEY);
+    const raw = window.localStorage.getItem(activeWorkoutSessionKey(userId));
     if (!raw) return null;
 
     const session = JSON.parse(raw) as Partial<StoredWorkoutSession> | null;
@@ -80,20 +81,20 @@ export function readStoredWorkoutSession() {
   }
 }
 
-export function writeStoredWorkoutSession(session: StoredWorkoutSession) {
+export function writeStoredWorkoutSession(userId: string, session: StoredWorkoutSession) {
   if (typeof window === "undefined") return;
 
   window.localStorage.setItem(
-    ACTIVE_WORKOUT_SESSION_KEY,
+    activeWorkoutSessionKey(userId),
     JSON.stringify(session),
   );
 }
 
-export function clearStoredWorkoutSession() {
+export function clearStoredWorkoutSession(userId: string) {
   if (typeof window === "undefined") return;
-  window.localStorage.removeItem(ACTIVE_WORKOUT_SESSION_KEY);
+  window.localStorage.removeItem(activeWorkoutSessionKey(userId));
 }
 
-export function hasActiveStoredWorkoutSession() {
-  return Boolean(readStoredWorkoutSession());
+export function hasActiveStoredWorkoutSession(userId: string) {
+  return Boolean(readStoredWorkoutSession(userId));
 }

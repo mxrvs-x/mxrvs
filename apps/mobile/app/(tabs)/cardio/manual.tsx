@@ -1,3 +1,4 @@
+import { sessionCaloriesLabel } from "@/lib/sessionEnergy";
 import DateTimeField from "@/components/DateTimeField";
 import { KeyboardFormInput as TextInput, KeyboardFormScrollView } from "@/components/KeyboardForm";
 import ThemedAlert from "@/components/ThemedAlert";
@@ -7,7 +8,7 @@ import {
   type ManualCardioType,
 } from "@/lib/manualCardio";
 import {
-  getOfflineBodyWeightKg,
+  estimateCardioSubmission,
   isOnline,
   resolveCardioUserId,
   saveOfflineCardioSession,
@@ -16,7 +17,7 @@ import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/lib/theme";
 import { useRouter } from "expo-router";
 import { X } from "lucide-react-native";
-import { useEffect, useState } from "react";
+import { useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -34,9 +35,8 @@ export default function ManualCardioScreen() {
   const [distanceKm, setDistanceKm] = useState("");
   const [durationMinutes, setDurationMinutes] = useState("");
   const [steps, setSteps] = useState("");
-  const [caloriesBurned, setCaloriesBurned] = useState("");
   const [notes, setNotes] = useState("");
-  const [weightKg, setWeightKg] = useState<number | null>(null);
+  const savingRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [alert, setAlert] = useState<{
     visible: boolean;
@@ -45,10 +45,6 @@ export default function ManualCardioScreen() {
     goBack?: boolean;
     danger?: boolean;
   }>({ visible: false, title: "", message: "" });
-
-  useEffect(() => {
-    void getOfflineBodyWeightKg().then(setWeightKg);
-  }, []);
 
   const inputStyle = {
     minHeight: 52,
@@ -71,7 +67,7 @@ export default function ManualCardioScreen() {
   }
 
   async function saveEntry() {
-    if (saving) return;
+    if (savingRef.current) return;
 
     const parsed = parseManualCardioEntry({
       sessionDate,
@@ -79,8 +75,6 @@ export default function ManualCardioScreen() {
       distanceKm,
       durationMinutes,
       steps,
-      caloriesBurned,
-      weightKg,
     });
 
     if (parsed.error || !parsed.entry) {
@@ -92,6 +86,7 @@ export default function ManualCardioScreen() {
       return;
     }
 
+    savingRef.current = true;
     setSaving(true);
     try {
       const userId = await resolveCardioUserId();
@@ -109,7 +104,7 @@ export default function ManualCardioScreen() {
         distance_km: entry.distanceKm,
         duration_seconds: entry.durationSeconds,
         steps: entry.steps,
-        calories_burned: entry.caloriesBurned,
+        calories_burned: null as number | null,
         avg_heart_rate: null,
         notes: notes.trim() || null,
         route: null,
@@ -119,12 +114,13 @@ export default function ManualCardioScreen() {
 
       const online = await isOnline();
       if (online) {
+        payload.calories_burned = await estimateCardioSubmission(payload);
         const { error } = await supabase.from("cardio_sessions").insert(payload);
         if (!error) {
           setAlert({
             visible: true,
             title: "Saved",
-            message: "Manual cardio entry saved successfully.",
+            message: sessionCaloriesLabel(payload.calories_burned),
             goBack: true,
           });
           return;
@@ -148,6 +144,7 @@ export default function ManualCardioScreen() {
       console.log("Save manual cardio error:", error);
       showError("Could not save this cardio entry. Please try again.");
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -256,30 +253,9 @@ export default function ManualCardioScreen() {
             </View>
           </View>
 
-          <View style={{ flexDirection: "row", gap: 12 }}>
-            <View style={{ flex: 1 }}>
-              <FieldLabel label="Steps (optional)" color={theme.colors.text} />
-              <TextInput
-                value={steps}
-                onChangeText={setSteps}
-                keyboardType="number-pad"
-                placeholder="4200"
-                placeholderTextColor={theme.colors.textFaint}
-                style={inputStyle}
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <FieldLabel label="Calories (optional)" color={theme.colors.text} />
-              <TextInput
-                value={caloriesBurned}
-                onChangeText={setCaloriesBurned}
-                keyboardType="decimal-pad"
-                placeholder={weightKg ? "Auto" : "0"}
-                placeholderTextColor={theme.colors.textFaint}
-                style={inputStyle}
-              />
-            </View>
-          </View>
+          <FieldLabel label="Steps (optional)" color={theme.colors.text} />
+          <TextInput value={steps} onChangeText={setSteps} keyboardType="number-pad"
+            placeholder="4200" placeholderTextColor={theme.colors.textFaint} style={inputStyle} />
 
           <FieldLabel label="Notes (optional)" color={theme.colors.text} />
           <TextInput
@@ -293,9 +269,7 @@ export default function ManualCardioScreen() {
           />
 
           <Text style={{ color: theme.colors.textMuted, marginTop: 12, lineHeight: 20 }}>
-            {weightKg
-              ? `Leave calories blank to estimate them using your latest ${weightKg.toFixed(1)} kg weight log.`
-              : "Add calories manually, or log your weight first to enable an estimate."}
+            HERA estimates active calories when you save using your pace and logged weight.
           </Text>
 
           <Pressable

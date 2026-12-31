@@ -1,3 +1,4 @@
+import { mobileAssistantEndpoint } from "@/lib/assistantEndpoint";
 import { ASSISTANT_FULL_NAME, ASSISTANT_NAME, CHAT_PROMPT_LIMIT, createAssistantStorage } from "@/lib/assistantChat";
 import { formatAssistantReply, type InlineText, type ReplyTable } from "@/lib/assistantReply";
 import { supabase } from "@/lib/supabase";
@@ -11,18 +12,7 @@ import {
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
-function assistantEndpoint() {
-  try {
-    const url = new URL(process.env.EXPO_PUBLIC_AI_API_URL ?? "");
-    if (url.username || url.password) return "";
-    if (url.protocol === "https:" || (__DEV__ && url.protocol === "http:")) return url.href;
-  } catch {
-    return "";
-  }
-  return "";
-}
-
-const endpoint = assistantEndpoint();
+const endpoint = mobileAssistantEndpoint();
 const storage = createAssistantStorage(AsyncStorage);
 
 export default function AssistantLauncher({ tabBarHeight, keyboardOpen }: { tabBarHeight: number; keyboardOpen: boolean }) {

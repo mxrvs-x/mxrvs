@@ -239,6 +239,7 @@ export default function WorkoutDetailsPage() {
           <h2 id="workout-summary-title">Summary</h2>
           <div className="row wrap">
             <MiniStat label="Duration" value={`${workout.duration_minutes || 0} min`} />
+            {workout.calories_burned != null && <MiniStat label="Estimated active calories" value={`${workout.calories_burned} kcal`} />}
             <MiniStat label="Sets" value={`${workout.sets.length}`} />
             <MiniStat label="Volume" value={`${totalVolume(workout).toLocaleString()} kg`} />
           </div>

@@ -17,10 +17,16 @@ jest.mock("@/lib/offlineUser", () => ({
 
 jest.mock("@/lib/supabase", () => ({
   supabase: {
-    from: jest.fn(),
+    rpc: jest.fn(),
   },
 }));
 
+jest.mock("@/lib/sessionEnergy", () => ({
+  ...jest.requireActual("@/lib/sessionEnergy"),
+  requestSessionCalories: jest.fn().mockResolvedValue(null),
+}));
+
+import { requestSessionCalories } from "../lib/sessionEnergy";
 import { isOnline } from "../lib/offlineCardio";
 import { getOfflineUserId, resolveOfflineUserId } from "../lib/offlineUser";
 import { supabase } from "../lib/supabase";
@@ -29,6 +35,7 @@ import {
   createOfflineWorkout,
   getOfflineWorkouts,
   saveOfflineWorkout,
+  syncOfflineWorkout,
   syncOfflineWorkouts,
   type OfflineWorkout,
 } from "../lib/offlineWorkouts";
@@ -38,7 +45,7 @@ const mockResolveOfflineUserId =
   resolveOfflineUserId as jest.MockedFunction<typeof resolveOfflineUserId>;
 const mockGetOfflineUserId =
   getOfflineUserId as jest.MockedFunction<typeof getOfflineUserId>;
-const mockFrom = supabase.from as jest.Mock;
+const mockRpc = supabase.rpc as jest.Mock;
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -77,44 +84,6 @@ function workout(overrides: Partial<OfflineWorkout> = {}): OfflineWorkout {
   };
 }
 
-const mockLookupLimit = jest.fn();
-const mockWorkoutInsert = jest.fn();
-const mockWorkoutSingle = jest.fn();
-const mockSetInsert = jest.fn();
-const mockWorkoutDelete = jest.fn();
-const mockWorkoutDeleteEq = jest.fn();
-
-function installSupabaseScenario() {
-  const lookupChain = {
-    eq: jest.fn(),
-    limit: mockLookupLimit,
-  };
-  lookupChain.eq.mockReturnValue(lookupChain);
-
-  const insertedWorkoutChain = {
-    select: jest.fn(() => ({ single: mockWorkoutSingle })),
-  };
-
-  mockWorkoutInsert.mockReturnValue(insertedWorkoutChain);
-  mockWorkoutDelete.mockReturnValue({ eq: mockWorkoutDeleteEq });
-
-  mockFrom.mockImplementation((table: string) => {
-    if (table === "workouts") {
-      return {
-        select: jest.fn(() => lookupChain),
-        insert: mockWorkoutInsert,
-        delete: mockWorkoutDelete,
-      };
-    }
-
-    if (table === "workout_sets") {
-      return { insert: mockSetInsert };
-    }
-
-    throw new Error(`Unexpected Supabase table: ${table}`);
-  });
-}
-
 describe("offline workout synchronization", () => {
   let consoleLog: jest.SpyInstance;
 
@@ -126,14 +95,7 @@ describe("offline workout synchronization", () => {
     mockIsOnline.mockResolvedValue(true);
     mockResolveOfflineUserId.mockResolvedValue("user-1");
     mockGetOfflineUserId.mockResolvedValue("user-1");
-    mockLookupLimit.mockResolvedValue({ data: [], error: null });
-    mockWorkoutSingle.mockResolvedValue({
-      data: { id: "remote-workout-1" },
-      error: null,
-    });
-    mockSetInsert.mockResolvedValue({ error: null });
-    mockWorkoutDeleteEq.mockResolvedValue({ error: null });
-    installSupabaseScenario();
+    mockRpc.mockReset().mockResolvedValue({ error: null });
   });
 
   afterEach(() => {
@@ -150,7 +112,7 @@ describe("offline workout synchronization", () => {
       remaining: 1,
     });
     expect(await getOfflineWorkouts()).toHaveLength(1);
-    expect(mockFrom).not.toHaveBeenCalled();
+    expect(mockRpc).not.toHaveBeenCalled();
   });
 
   it("exposes only the active user's queued workouts", async () => {
@@ -168,39 +130,10 @@ describe("offline workout synchronization", () => {
     ]);
   });
 
-  it("uploads a workout and its sets before removing the queue entry", async () => {
-    const pending = workout();
-    await saveOfflineWorkout(pending);
-
-    await expect(syncOfflineWorkouts()).resolves.toEqual({
-      synced: 1,
-      remaining: 0,
-    });
-
-    expect(mockWorkoutInsert).toHaveBeenCalledWith({
-      user_id: pending.user_id,
-      workout_date: pending.workout_date,
-      workout_type: pending.workout_type,
-      notes: pending.notes,
-      duration_minutes: pending.duration_minutes,
-      created_at: pending.created_at,
-    });
-    expect(mockSetInsert).toHaveBeenCalledWith([
-      {
-        user_id: pending.user_id,
-        workout_id: "remote-workout-1",
-        exercise_id: "exercise-1",
-        set_number: 1,
-        reps: 8,
-        weight_kg: 60,
-        rest_seconds: 90,
-      },
-    ]);
-    expect(await getOfflineWorkouts()).toEqual([]);
-  });
-
-  it("syncs recovery check-in scores with an offline workout", async () => {
+  it("uploads the session, estimate and all sets before clearing the queue", async () => {
+    jest.mocked(requestSessionCalories).mockResolvedValueOnce(177);
     const pending = workout({
+      duration_seconds: 2687,
       recovery_energy: 4,
       recovery_sleep_quality: 3,
       recovery_soreness: 2,
@@ -209,78 +142,38 @@ describe("offline workout synchronization", () => {
     });
     await saveOfflineWorkout(pending);
 
-    await syncOfflineWorkouts();
-
-    expect(mockWorkoutInsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        recovery_energy: 4,
-        recovery_sleep_quality: 3,
-        recovery_soreness: 2,
-        recovery_motivation: 5,
-        recovery_stress: 1,
-      }),
-    );
-  });
-
-  it("keeps the complete workout queued when its parent insert fails", async () => {
-    await saveOfflineWorkout(workout());
-    mockWorkoutSingle.mockResolvedValue({
-      data: null,
-      error: { message: "insert failed" },
+    await expect(syncOfflineWorkouts()).resolves.toEqual({ synced: 1, remaining: 0 });
+    const { sets, duration_seconds, ...entry } = pending;
+    expect(requestSessionCalories).toHaveBeenCalledWith(supabase, expect.any(String), "user-1", {
+      kind: "workout", date: pending.workout_date, durationSeconds: duration_seconds, volumeKg: 480,
     });
-
-    await expect(syncOfflineWorkouts()).resolves.toEqual({
-      synced: 0,
-      remaining: 1,
-    });
-    expect(mockSetInsert).not.toHaveBeenCalled();
-    expect(await getOfflineWorkouts()).toHaveLength(1);
-  });
-
-  it("rolls back the parent and keeps the queue entry when sets fail", async () => {
-    await saveOfflineWorkout(workout());
-    mockSetInsert.mockResolvedValue({ error: { message: "sets failed" } });
-
-    await expect(syncOfflineWorkouts()).resolves.toEqual({
-      synced: 0,
-      remaining: 1,
-    });
-    expect(mockWorkoutDelete).toHaveBeenCalledTimes(1);
-    expect(mockWorkoutDeleteEq).toHaveBeenCalledWith(
-      "id",
-      "remote-workout-1",
-    );
-    expect(await getOfflineWorkouts()).toHaveLength(1);
-  });
-
-  it("resolves an already-existing remote workout without reinserting", async () => {
-    await saveOfflineWorkout(workout());
-    mockLookupLimit.mockResolvedValue({
-      data: [{ id: "existing-workout" }],
-      error: null,
-    });
-
-    await expect(syncOfflineWorkouts()).resolves.toEqual({
-      synced: 0,
-      remaining: 0,
-    });
-    expect(mockWorkoutInsert).not.toHaveBeenCalled();
-    expect(mockSetInsert).not.toHaveBeenCalled();
+    expect(mockRpc).toHaveBeenCalledWith("sync_workout", { p_workout: { ...entry, calories_burned: 177 }, p_sets: sets });
     expect(await getOfflineWorkouts()).toEqual([]);
   });
 
-  it("deduplicates equivalent pending workouts", async () => {
-    await saveOfflineWorkout(workout());
-    await saveOfflineWorkout(
-      workout({
-        temp_id: "offline-workout-newer",
-        created_at: "2026-11-21T10:01:00.000Z",
-      }),
-    );
+  it("retains a failed upload and retries with the same session ID", async () => {
+    const pending = workout();
+    await saveOfflineWorkout(pending);
+    mockRpc.mockResolvedValueOnce({ error: { message: "response lost" } });
 
-    const pending = await getOfflineWorkouts();
-    expect(pending).toHaveLength(1);
-    expect(pending[0].temp_id).toBe("offline-workout-newer");
+    await expect(syncOfflineWorkout(pending)).resolves.toBe(false);
+    expect(await getOfflineWorkouts()).toEqual([pending]);
+
+    await expect(syncOfflineWorkouts()).resolves.toEqual({ synced: 1, remaining: 0 });
+    expect(mockRpc).toHaveBeenCalledTimes(2);
+    expect(mockRpc.mock.calls[0]).toEqual(mockRpc.mock.calls[1]);
+  });
+
+  it("uploads both sessions on the same date even when their sets are identical", async () => {
+    await Promise.all([
+      saveOfflineWorkout(workout()),
+      saveOfflineWorkout(workout({ temp_id: "offline-workout-2" })),
+    ]);
+
+    await expect(syncOfflineWorkouts()).resolves.toEqual({ synced: 2, remaining: 0 });
+    expect(mockRpc.mock.calls.map(([, { p_workout }]) => p_workout.temp_id)).toEqual([
+      "offline-workout-2", "offline-workout-1",
+    ]);
   });
 
   it("shares one active synchronization across concurrent callers", async () => {
@@ -291,7 +184,7 @@ describe("offline workout synchronization", () => {
     }>();
     const insertStarted = deferred<void>();
 
-    mockWorkoutSingle.mockImplementation(() => {
+    mockRpc.mockImplementation(() => {
       insertStarted.resolve();
       return insertResult.promise;
     });
@@ -305,8 +198,7 @@ describe("offline workout synchronization", () => {
       { synced: 1, remaining: 0 },
       { synced: 1, remaining: 0 },
     ]);
-    expect(mockWorkoutInsert).toHaveBeenCalledTimes(1);
-    expect(mockSetInsert).toHaveBeenCalledTimes(1);
+    expect(mockRpc).toHaveBeenCalledTimes(1);
   });
 
   it("preserves a new workout added while synchronization is running", async () => {
@@ -317,7 +209,7 @@ describe("offline workout synchronization", () => {
     }>();
     const insertStarted = deferred<void>();
 
-    mockWorkoutSingle.mockImplementation(() => {
+    mockRpc.mockImplementation(() => {
       insertStarted.resolve();
       return insertResult.promise;
     });
@@ -339,7 +231,7 @@ describe("offline workout synchronization", () => {
     ]);
   });
 
-  it("creates a deterministic offline record for a cached user", async () => {
+  it("creates an offline record with a durable session ID for a cached user", async () => {
     jest.useFakeTimers().setSystemTime(new Date("2026-11-21T10:00:00.000Z"));
 
     const created = await createOfflineWorkout({
@@ -358,7 +250,7 @@ describe("offline workout synchronization", () => {
     });
 
     expect(created).toMatchObject({
-      temp_id: `offline_workout_2026-11-21_${Date.now()}`,
+      temp_id: expect.stringMatching(`^offline_workout_2026-11-21_${Date.now()}_`),
       user_id: "user-1",
       created_at: "2026-11-21T10:00:00.000Z",
       recovery_energy: 4,

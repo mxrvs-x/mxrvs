@@ -1,4 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { ACTIVITY_LEVELS, type FitnessPhase } from "../../mobile/lib/fitnessPhases";
+import { BMR_EQUATION, estimateTdee } from "../../mobile/lib/personalFitness";
+import { readFitnessActivity, readObservedMaintenance, readPersonalFitness } from "../../mobile/lib/personalFitnessData";
+import { WEIGH_IN_COLUMNS, WEIGH_IN_CONDITIONS, type WeighInCondition } from "../../mobile/lib/weighIn";
 import { isSleepDate, sleepLocalTime, summarizeSleep, type SleepEntry } from "../../mobile/lib/sleep";
 import { REST_PLAN, WORKOUT_PLANS } from "../../mobile/lib/workoutPlans";
 
@@ -11,8 +15,8 @@ const datasets = {
   workouts: {
     table: "workouts", date: "workout_date", typeColumn: "workout_type",
     types: workoutSplits,
-    columns: "workout_date,workout_type,duration_minutes,recovery_energy,recovery_sleep_quality,recovery_soreness,recovery_motivation,recovery_stress,workout_sets(set_number,reps,weight_kg,exercises(name))",
-    metrics: ["duration_minutes", "recovery_energy", "recovery_sleep_quality", "recovery_soreness", "recovery_motivation", "recovery_stress"],
+    columns: "workout_date,workout_type,duration_minutes,calories_burned,recovery_energy,recovery_sleep_quality,recovery_soreness,recovery_motivation,recovery_stress,workout_sets(set_number,reps,weight_kg,exercises(name))",
+    metrics: ["duration_minutes", "calories_burned", "recovery_energy", "recovery_sleep_quality", "recovery_soreness", "recovery_motivation", "recovery_stress"],
     order: ["created_at", "id"],
   },
   exercise: {
@@ -49,7 +53,7 @@ const datasets = {
   },
   weight: {
     table: "body_weight_logs", date: "date",
-    columns: "date,weight_kg,body_fat_percent",
+    columns: `date,weight_kg,body_fat_percent,${WEIGH_IN_COLUMNS}`,
     metrics: ["weight_kg", "body_fat_percent"],
     order: ["logged_at", "id"],
   },
@@ -79,6 +83,8 @@ type RecordQuery = {
   exercise?: string;
   highest?: string;
   bodyweight_only?: boolean;
+  energy_context?: boolean;
+  weigh_in_conditions?: Partial<Record<WeighInCondition, boolean>>;
 };
 
 export const recordsTool = {
@@ -98,13 +104,24 @@ export const recordsTool = {
             required: ["dataset"],
             additionalProperties: false,
             properties: {
-              dataset: { type: "string", enum: Object.keys(datasets), description: "activity is daily pedometer totals. cardio is logged walk/run sessions. exercise is workout sets, including average load across all sets or a named exercise. workouts is session duration and recovery scores. sleep filters by the stored night date and returns clock times in each log's recorded timezone. profile returns the latest logged height and accepts no date filters." },
+              dataset: { type: "string", enum: Object.keys(datasets), description: "activity is daily pedometer totals. cardio is logged walk/run sessions. exercise is workout sets, including average load across all sets or a named exercise. workouts includes session duration, estimated active calories when available, and recovery scores. sleep filters by stored night date and returns clock times in each log's recorded time zone. profile returns current age, formula sex, height, dated measurements, BMI, lean mass, and estimated BMR. It accepts no date filters." },
               from: { type: "string", description: "Inclusive start date in YYYY-MM-DD. Omit for all historical dates." },
               through: { type: "string", description: "Inclusive end date in YYYY-MM-DD. Omit for all dates." },
               type: { type: "string", description: `Optional workout split (${workoutSplits.join(", ")}; Full Body is full_body) or cardio type (walking, running).` },
               exercise: { type: "string", description: "Optional name filter for the exercise dataset, e.g. bench press. Omit to search sets across all exercises." },
               highest: { type: "string", description: "Optional metric to sort highest first. For an exercise PR use weight_kg (ties by reps), or reps for a rep record. For cardio use distance_km, steps, or duration_seconds. For non-ranked requests omit this field." },
               bodyweight_only: { type: "boolean", description: "For exercise queries only. Set to true when the user specifically asks for sets recorded at 0 kg." },
+              energy_context: { type: "boolean", description: "For profile only. Include formula TDEE scenarios, recent activity coverage, and an observed maintenance proxy when the records support it. Use for personalized energy, maintenance or calorie target questions." },
+              weigh_in_conditions: {
+                type: "object", additionalProperties: false,
+                description: "Optional filters for weight only. Use for like-for-like weigh-in comparisons. Each filter requires a recorded true or false value and excludes unknowns.",
+                properties: {
+                  fasted: { type: "boolean", description: "True for fasted, false for not fasted." },
+                  had_fluids: { type: "boolean", description: "True after consuming fluids, false before consuming fluids." },
+                  urinated: { type: "boolean", description: "True after urinating, false before urinating." },
+                  bowel_movement: { type: "boolean", description: "True after a bowel movement, false before a bowel movement." },
+                },
+              },
             },
           },
         },
@@ -115,7 +132,7 @@ export const recordsTool = {
 
 function parseQuery(value: unknown): RecordQuery | null {
   if (!value || typeof value !== "object") return null;
-  const { dataset, from, through, type, exercise, highest, bodyweight_only } = value as Record<string, unknown>;
+  const { dataset, from, through, type, exercise, highest, bodyweight_only, energy_context, weigh_in_conditions } = value as Record<string, unknown>;
   if (typeof dataset !== "string" || !Object.hasOwn(datasets, dataset)) return null;
   const key = dataset as Dataset;
   const config = datasets[key];
@@ -131,7 +148,18 @@ function parseQuery(value: unknown): RecordQuery | null {
   }
   if (highest !== undefined && (typeof highest !== "string" || !config.metrics.some((metric) => metric === highest))) return null;
   if (bodyweight_only !== undefined && (key !== "exercise" || typeof bodyweight_only !== "boolean")) return null;
-  return { dataset: key, from, through, type, exercise: exerciseName, highest, bodyweight_only };
+  if (energy_context !== undefined && (key !== "profile" || typeof energy_context !== "boolean")) return null;
+  let conditions: RecordQuery["weigh_in_conditions"];
+  if (weigh_in_conditions !== undefined) {
+    if (key !== "weight" || !weigh_in_conditions || typeof weigh_in_conditions !== "object" || Array.isArray(weigh_in_conditions)) return null;
+    conditions = {};
+    for (const [field, recorded] of Object.entries(weigh_in_conditions)) {
+      const condition = WEIGH_IN_CONDITIONS.find(({ key }) => key === field);
+      if (!condition || typeof recorded !== "boolean") return null;
+      conditions[condition.key] = recorded;
+    }
+  }
+  return { dataset: key, from, through, type, exercise: exerciseName, highest, bodyweight_only, energy_context, weigh_in_conditions: conditions };
 }
 
 type Row = Record<string, unknown>;
@@ -209,6 +237,7 @@ function dailyCoverage(dataset: Dataset, rows: Row[], input: RecordQuery, comple
   if (input.highest || !["activity", "macros", "sleep", "weight", "creatine"].includes(dataset)) return;
   const column = datasets[dataset].date;
   const observed = new Set(rows.map((row) => row[column]));
+  if (input.weigh_in_conditions) return { daysWithMatchingRecords: observed.size };
   let missingDates: string[] | undefined;
   if (complete && input.from && input.through) {
     const start = Date.parse(input.from);
@@ -228,7 +257,7 @@ function dailyCoverage(dataset: Dataset, rows: Row[], input: RecordQuery, comple
 async function loadRecords(client: SupabaseClient, userId: string, input: RecordQuery) {
   const config = datasets[input.dataset];
   const databaseRanked = Boolean(input.highest && input.dataset !== "sleep");
-  const limit = input.dataset === "profile" ? 1 : databaseRanked ? MAX_DETAILS : MAX_ROWS;
+  const limit = databaseRanked ? MAX_DETAILS : MAX_ROWS;
   let query = client.from(config.table).select(config.columns, { count: "exact" }).eq("user_id", userId);
   if (input.dataset === "sleep") query = query.eq("is_primary_night_log", true);
   if (input.from) query = query.gte(config.date, input.from);
@@ -239,6 +268,11 @@ async function loadRecords(client: SupabaseClient, userId: string, input: Record
     query = query.ilike("exercises.name", `%${name}%`);
   }
   if (input.bodyweight_only) query = query.eq("weight_kg", 0);
+  if (input.weigh_in_conditions) {
+    for (const [field, recorded] of Object.entries(input.weigh_in_conditions)) {
+      query = query.eq(field, recorded);
+    }
+  }
   if (input.dataset === "workouts") {
     query = query.order("set_number", { referencedTable: "workout_sets" })
       .order("id", { referencedTable: "workout_sets" })
@@ -258,7 +292,7 @@ async function loadRecords(client: SupabaseClient, userId: string, input: Record
   if (error) return { query: input, error: "Could not read these records." };
   const rows = compactRows(input.dataset, data ?? []);
   const matched = count ?? rows.length;
-  const complete = input.dataset === "profile" || databaseRanked || matched <= rows.length;
+  const complete = databaseRanked || matched <= rows.length;
   const dailyRows = input.dataset === "weight" && !input.highest
     ? rows.filter((row, index) => index === 0 || row.date !== rows[index - 1].date)
     : rows;
@@ -274,6 +308,13 @@ async function loadRecords(client: SupabaseClient, userId: string, input: Record
     rowsExamined: rows.length,
     complete,
     coverage: dailyCoverage(input.dataset, rows, input, complete),
+    weighInConditionCoverage: input.dataset === "weight" && !input.highest ? Object.fromEntries(
+      WEIGH_IN_CONDITIONS.map(({ key }) => {
+        const yes = dailyRows.filter((row) => row[key] === true).length;
+        const no = dailyRows.filter((row) => row[key] === false).length;
+        return [key, { yes, no, unknown: dailyRows.length - yes - no }];
+      }),
+    ) : undefined,
     summary: input.highest ? undefined : {
       ...summarizeMetrics(dailyRows, config.metrics),
       ...(input.dataset === "exercise" ? summarizeSetLoads(rows) : {}),
@@ -283,7 +324,40 @@ async function loadRecords(client: SupabaseClient, userId: string, input: Record
   };
 }
 
-export async function retrieveFitnessRecords(client: SupabaseClient, userId: string, args: string) {
+async function loadPersonalRecords(
+  client: SupabaseClient, userId: string, query: RecordQuery, today?: string, phase?: FitnessPhase | "unavailable",
+) {
+  const [person, activity, observed] = await Promise.all([
+    readPersonalFitness(client, userId, today),
+    query.energy_context ? readFitnessActivity(client, userId, today) : null,
+    query.energy_context ? readObservedMaintenance(client, userId, today) : null,
+  ]);
+  const bmr = person.bmr;
+  const scenarios = query.energy_context && bmr !== null
+    ? ACTIVITY_LEVELS.map(({ label, factor }) => {
+      const tdee = estimateTdee(bmr, factor);
+      return { label, multiplier: factor, estimated_tdee_kcal: tdee,
+        saved_target_minus_tdee_kcal: phase && phase !== "unavailable" ? phase.target_calories - tdee : null };
+    }) : undefined;
+  return {
+    query, as_of: today, complete: true,
+    rows: [{
+      age_years: person.age, sex_used_by_formula: person.formulaSex, height_cm: person.heightCm,
+      latest_weight_kg: person.weightKg, latest_weight_date: person.weightDate,
+      latest_body_fat_percent: person.bodyFatPercent, latest_body_fat_date: person.bodyFatDate,
+      bmi: person.bmi, estimated_lean_mass_kg: person.leanMassKg, estimated_lean_mass_date: person.bodyFatDate,
+      body_composition_30_days: person.bodyComposition, reference_weight_kg: person.referenceWeightKg,
+      latest_weight_differs_from_average: person.latestWeightDiffersFromAverage,
+      bmr_equation: BMR_EQUATION, estimated_bmr_kcal: person.bmr === null ? null : Math.round(person.bmr),
+      supported_age_range_for_bmr: [19, 78],
+    }],
+    energy_context: query.energy_context ? { activity, observed, scenarios } : undefined,
+  };
+}
+
+export async function retrieveFitnessRecords(
+  client: SupabaseClient, userId: string, args: string, today?: string, phase?: FitnessPhase | "unavailable",
+) {
   let queries: unknown;
   try {
     if (args.length <= 6_000) queries = JSON.parse(args)?.queries;
@@ -296,7 +370,9 @@ export async function retrieveFitnessRecords(client: SupabaseClient, userId: str
     const query = parseQuery(value);
     if (!query) return { error: "Invalid records query." };
     try {
-      return await loadRecords(client, userId, query);
+      return query.dataset === "profile"
+        ? await loadPersonalRecords(client, userId, query, today, phase)
+        : await loadRecords(client, userId, query);
     } catch {
       return { query, error: "Could not read these records." };
     }

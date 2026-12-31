@@ -1,3 +1,4 @@
+import { calculateSessionCalories, sessionCaloriesLabel } from "@/lib/sessionEnergy";
 import { KeyboardFormInput as TextInput } from "@/components/KeyboardForm";
 import CardioFinishSheet from "@/components/CardioFinishSheet";
 import ThemedAlert from "@/components/ThemedAlert";
@@ -19,6 +20,7 @@ import {
 } from "@/lib/backgroundCardioLocation";
 import {
   cacheOfflineBodyWeightKg,
+  estimateCardioSubmission,
   getOfflineBodyWeightKg,
   isOnline,
   resolveCardioUserId,
@@ -533,10 +535,11 @@ export default function WalkScreen() {
     return (distanceKm / (session.seconds / 3600)).toFixed(1);
   }
 
-  function estimateCalories(distanceKm = displayDistanceKm) {
-    if (!bodyWeight) return 0;
-
-    return Math.round(bodyWeight * distanceKm * 0.55);
+  function previewCalories(distanceKm = displayDistanceKm) {
+    const calories = calculateSessionCalories({
+      kind: "walking", date: toLocalDateKey(), durationSeconds: session.seconds, distanceKm,
+    }, bodyWeight);
+    return calories === null ? "—" : `${calories} kcal`;
   }
 
   function distanceQualityText() {
@@ -777,7 +780,7 @@ export default function WalkScreen() {
         distance_km: Number(finalDistanceKm.toFixed(3)),
         duration_seconds: current.seconds,
         steps: current.steps,
-        calories_burned: estimateCalories(finalDistanceKm),
+        calories_burned: null as number | null,
         avg_heart_rate: null,
         notes: notes || null,
         route: current.walkSource === "outdoor" ? current.route : null,
@@ -807,6 +810,7 @@ export default function WalkScreen() {
         return;
       }
 
+      payload.calories_burned = await estimateCardioSubmission(payload);
       const { error } = await supabase.from("cardio_sessions").insert(payload);
 
       if (error) {
@@ -838,7 +842,7 @@ export default function WalkScreen() {
 
       showAlert({
         title: "Saved",
-        message: "Walk saved successfully.",
+        message: sessionCaloriesLabel(payload.calories_burned),
         onConfirm: () => router.back(),
       });
     } catch (error) {
@@ -1052,8 +1056,8 @@ export default function WalkScreen() {
             <View style={{ flexDirection: "row", gap: 12, marginTop: 12 }}>
               <StatBox
                 theme={theme}
-                label="Calories"
-                value={`${estimateCalories()} kcal`}
+                label="Est. active calories"
+                value={previewCalories()}
               />
               <StatBox
                 theme={theme}
@@ -1208,10 +1212,8 @@ export default function WalkScreen() {
               <View style={{ flexDirection: "row", gap: 12, marginTop: 12 }}>
                 <StatBox
                   theme={theme}
-                  label="Calories"
-                  value={`${estimateCalories(
-                    Number(manualDistanceKm || displayDistanceKm),
-                  )} kcal`}
+                  label="Est. active calories"
+                  value={previewCalories(Number(manualDistanceKm || displayDistanceKm))}
                 />
                 <StatBox
                   theme={theme}

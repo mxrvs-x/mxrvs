@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toLocalDateKey } from "./dates";
-import { parsePhase, PHASE_COLUMNS, type FitnessPhase, type PhaseDraft } from "./fitnessPhases";
+import { parsePhase, PHASE_COLUMNS, type FitnessPhase, type PhaseCalculationSnapshot, type PhaseDraft } from "./fitnessPhases";
 
 export function useFitnessPhases(client: SupabaseClient, enabled = true) {
   const [rows, setRows] = useState<FitnessPhase[]>([]);
@@ -34,14 +34,15 @@ export function useFitnessPhases(client: SupabaseClient, enabled = true) {
     return () => controller.abort();
   }, [client, enabled, revision]);
 
-  async function save(draft: PhaseDraft, id?: string) {
+  async function save(draft: PhaseDraft, id?: string, snapshot?: PhaseCalculationSnapshot) {
     const values = parsePhase(draft);
     if (busy.current) return false;
     busy.current = true;
     setSaving(true);
     try {
       const table = client.from("fitness_phases");
-      const query = id ? table.update(values).eq("id", id) : table.insert(values);
+      const query = id ? table.update(values).eq("id", id)
+        : table.insert({ ...values, calculation_snapshot: snapshot ? { ...snapshot, selected_calories: values.target_calories } : null });
       const { error: problem } = await query.select("id").single();
       if (problem?.code === "23505") throw new Error("A phase already starts on that date. Edit that entry or choose another date.");
       if (problem) throw new Error("Couldn’t save the phase. Check your connection and try again.");

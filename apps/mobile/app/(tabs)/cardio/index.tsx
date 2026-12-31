@@ -185,10 +185,10 @@ export default function CardioHome() {
         (sum, s) => sum + Number(s.duration_seconds || 0),
         0,
       ),
-      calories: weeklySessions.reduce(
-        (sum, s) => sum + Number(s.calories_burned || 0),
+      calories: weeklySessions.some((session) => session.calories_burned != null) ? weeklySessions.reduce(
+        (sum, s) => sum + Number(s.calories_burned ?? 0),
         0,
-      ),
+      ) : null,
     };
   }, [weeklySessions]);
 
@@ -427,7 +427,7 @@ export default function CardioHome() {
                 <Stat
                   theme={theme}
                   label="Calories"
-                  value={`${Math.round(weekly.calories)} kcal`}
+                  value={weekly.calories == null ? "—" : `${Math.round(weekly.calories)} kcal`}
                 />
               </View>
             </View>
@@ -536,7 +536,7 @@ export default function CardioHome() {
                       <MiniStat
                         theme={theme}
                         label="Calories"
-                        value={`${item.calories_burned || 0} kcal`}
+                        value={item.calories_burned == null ? "—" : `${item.calories_burned} kcal`}
                       />
                     </View>
                   </Pressable>

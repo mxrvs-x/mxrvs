@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "next/navigation";
 import DailyActivityHistory from "@/app/components/DailyActivityHistory";
 import RecordDateFilter from "@/app/components/RecordDateFilter";
@@ -15,9 +15,13 @@ import {
   paceText,
   useLocalState,
 } from "@/app/components/shared";
-import { loadWebCardio } from "@/lib/webData";
+import { loadWebCardio, saveWebCardio } from "@/lib/webData";
+import { useWebAccountId } from "@/lib/webAccount";
 import { getCardioPersonalRecords } from "@/lib/personalRecords";
 import { appAlert } from "@/lib/sweetAlert";
+import { toLocalDateKey } from "../../../../mobile/lib/dates";
+import { parseManualCardioEntry, type ManualCardioType } from "../../../../mobile/lib/manualCardio";
+import { sessionCaloriesLabel } from "../../../../mobile/lib/sessionEnergy";
 
 const PAGE_SIZE = 8;
 
@@ -59,6 +63,7 @@ function CardioOverview() {
 }
 
 function CardioSessions() {
+  const userId = useWebAccountId();
   const [sessions, setSessions] = useLocalState("mxrvs-web-cardio", emptyCardio);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [selectedType, setSelectedType] = useState<"all" | "running" | "walking">("all");
@@ -67,7 +72,7 @@ function CardioSessions() {
   useEffect(() => {
     let active = true;
 
-    loadWebCardio().then((data) => {
+    loadWebCardio(userId).then((data) => {
       if (!active) return;
       if (!data) {
         void appAlert(
@@ -83,7 +88,7 @@ function CardioSessions() {
     return () => {
       active = false;
     };
-  }, [setSessions]);
+  }, [setSessions, userId]);
 
   const visibleSessions = useMemo(() => {
     return [...sessions]
@@ -103,7 +108,8 @@ function CardioSessions() {
 
   const totalDistance = visibleSessions.reduce((sum, session) => sum + session.distance_km, 0);
   const totalTime = visibleSessions.reduce((sum, session) => sum + session.duration_seconds, 0);
-  const totalCalories = visibleSessions.reduce((sum, session) => sum + session.calories_burned, 0);
+  const totalCalories = visibleSessions.reduce((sum, session) => sum + (session.calories_burned ?? 0), 0);
+  const hasCalorieEstimates = visibleSessions.some((session) => session.calories_burned != null);
   const runningRecords = useMemo(
     () =>
       getCardioPersonalRecords(
@@ -121,6 +127,12 @@ function CardioSessions() {
 
   return (
     <>
+      {userId && <ManualCardioForm userId={userId} onSaved={(session) => {
+        setSessions((current) => [session, ...current]);
+        setSelectedDate(null);
+        setSelectedType("all");
+        setPage(1);
+      }} />}
       <section className="card stack" aria-labelledby="cardio-sessions-title">
         <div className="row between wrap">
           <h2 id="cardio-sessions-title">Logged sessions <span className="muted record-count">({visibleSessions.length})</span></h2>
@@ -163,7 +175,7 @@ function CardioSessions() {
                   <td>{session.distance_km.toFixed(2)} km</td>
                   <td>{formatTime(session.duration_seconds)}</td>
                   <td>{paceText(session.distance_km, session.duration_seconds)}</td>
-                  <td>{session.calories_burned} kcal</td>
+                  <td>{session.calories_burned == null ? "—" : `${session.calories_burned} kcal`}</td>
                 </tr>
               ))}
             </tbody>
@@ -177,7 +189,7 @@ function CardioSessions() {
         <div className="row wrap">
           <MiniStat label="Distance" value={`${totalDistance.toFixed(2)} km`} />
           <MiniStat label="Time" value={formatTime(totalTime)} />
-          <MiniStat label="Calories" value={`${Math.round(totalCalories)} kcal`} />
+          <MiniStat label="Calories" value={hasCalorieEstimates ? `${Math.round(totalCalories)} kcal` : "—"} />
         </div>
         <div className="row wrap">
           <MiniStat
@@ -210,5 +222,60 @@ function CardioSessions() {
         </div>
       </section>
     </>
+  );
+}
+
+function ManualCardioForm({ userId, onSaved }: { userId: string; onSaved: (session: CardioSession) => void }) {
+  const [date, setDate] = useState(toLocalDateKey);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const lock = useRef(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (lock.current) return;
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const input = parseManualCardioEntry({
+      sessionDate: date, cardioType: fields.get("kind") as ManualCardioType,
+      distanceKm: String(fields.get("distance")), durationMinutes: String(fields.get("duration")),
+      steps: String(fields.get("steps")),
+    });
+    if (!input.entry || date > toLocalDateKey()) {
+      setError(input.error || "The cardio date cannot be in the future.");
+      return;
+    }
+    lock.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      const saved = await saveWebCardio(input.entry, userId);
+      if (!saved) throw new Error();
+      form.reset();
+      onSaved(saved);
+      void appAlert("Cardio saved", sessionCaloriesLabel(saved.calories_burned), "success");
+    } catch {
+      setError("Could not save this cardio session. Try again.");
+    } finally {
+      lock.current = false;
+      setSaving(false);
+    }
+  }
+
+  return (
+    <details className="card">
+      <summary>Log cardio</summary>
+      <form className="stack" onSubmit={submit}>
+        <div className="grid two-col">
+          <label>Date<input className="input" type="date" value={date} max={toLocalDateKey()} onChange={(event) => setDate(event.target.value)} required /></label>
+          <label>Activity<select className="input" name="kind"><option value="walking">Walk</option><option value="running">Run</option></select></label>
+          <label>Distance (km)<input className="input" name="distance" type="number" min="0.001" step="any" required /></label>
+          <label>Duration (minutes)<input className="input" name="duration" type="number" min="0.01" step="any" required /></label>
+          <label>Steps (optional)<input className="input" name="steps" type="number" min="0" step="1" /></label>
+        </div>
+        {error && <p role="alert">{error}</p>}
+        <div><button className="button primary" type="submit" disabled={saving}>{saving ? "Saving…" : "Save cardio"}</button></div>
+      </form>
+    </details>
   );
 }

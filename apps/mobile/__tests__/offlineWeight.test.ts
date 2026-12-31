@@ -386,6 +386,38 @@ describe("offline body-weight synchronization", () => {
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
+  it("saves and retrieves optional weigh-in conditions with an online measurement", async () => {
+    const context = { fasted: true, had_fluids: false, urinated: true, bowel_movement: null, weigh_in_notes: "Usual morning weigh-in" };
+    const log = offlineWeight(context);
+    mockInsertSingle.mockResolvedValueOnce({ data: storedWeight(context), error: null });
+
+    const { saved } = await saveBodyWeightEntry("user-1", log);
+    expect(mockInsert).toHaveBeenCalledWith(expect.objectContaining(context));
+    expect(saved).toMatchObject(context);
+    expect(await getCachedLatestBodyWeightLog()).toMatchObject(context);
+  });
+
+  it("keeps a conditions-only edit made during upload and syncs explicit clears", async () => {
+    const original = offlineWeight({ fasted: true, weigh_in_notes: "Original note" });
+    await saveOfflineBodyWeightLog(original);
+    const upload = deferred<{ data: BodyWeightLogRecord; error: null }>();
+    const started = deferred<void>();
+    mockInsertSingle.mockImplementationOnce(() => { started.resolve(); return upload.promise; });
+    const sync = syncOfflineBodyWeightLogs();
+    await started.promise;
+    await saveOfflineBodyWeightLog({ ...original, fasted: null, had_fluids: false, weigh_in_notes: null });
+    const remote = storedWeight({ fasted: true, weigh_in_notes: "Original note" });
+    upload.resolve({ data: remote, error: null });
+    await expect(sync).resolves.toEqual({ synced: 1, remaining: 1 });
+
+    mockUpdateSingle.mockResolvedValueOnce({
+      data: { ...remote, fasted: null, had_fluids: false, weigh_in_notes: null }, error: null,
+    });
+    await expect(syncOfflineBodyWeightLogs()).resolves.toEqual({ synced: 1, remaining: 0 });
+    expect(mockUpdateEq).toHaveBeenCalledWith("id", remote.id);
+    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ fasted: null, had_fluids: false, weigh_in_notes: null }));
+  });
+
   it("keeps an unsynced new measurement if another device logged that day", async () => {
     await saveOfflineBodyWeightLog(offlineWeight());
     mockInsertSingle.mockResolvedValue({ data: null, error: { code: "23505" } });

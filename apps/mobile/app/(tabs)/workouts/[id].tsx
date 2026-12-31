@@ -41,6 +41,7 @@ type Workout = RecoveryCheckIn & {
   workout_type: WorkoutType;
   notes: string | null;
   duration_minutes: number | null;
+  calories_burned?: number | null;
   created_at: string;
 };
 
@@ -226,6 +227,7 @@ export default function WorkoutDetailsScreen() {
       `Exercises: ${exportExerciseCount}`,
     ];
 
+    if (workout.calories_burned != null) lines.push(`Estimated active calories: ${workout.calories_burned} kcal`);
     if (workout.duration_minutes) {
       lines.push(`Duration: ${workout.duration_minutes} min`);
     }
@@ -783,6 +785,11 @@ export default function WorkoutDetailsScreen() {
                     >
                       {formatDate(workout.workout_date)}
                     </Text>
+                    {workout.calories_burned != null && (
+                      <Text style={{ color: exportBackgroundUri ? "#FFFFFF" : theme.colors.textMuted, marginTop: 4 }}>
+                        Estimated active calories · {workout.calories_burned} kcal
+                      </Text>
+                    )}
                   </View>
 
                   <Text

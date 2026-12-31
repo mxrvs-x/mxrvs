@@ -1,3 +1,4 @@
+import { sessionCaloriesLabel } from "@/lib/sessionEnergy";
 import { KeyboardFormInput as TextInput, KeyboardFormScrollView } from "@/components/KeyboardForm";
 import ExerciseSessionModal from "@/components/ExerciseSessionModal";
 import ThemedAlert from "@/components/ThemedAlert";
@@ -15,6 +16,7 @@ import {
   createOfflineWorkout,
   getCachedWorkoutExercises,
   getOfflineWorkouts,
+  syncOfflineWorkout,
   syncOfflineWorkouts,
 } from "@/lib/offlineWorkouts";
 import { supabase } from "@/lib/supabase";
@@ -818,13 +820,6 @@ export default function StartWorkoutScreen() {
 
     stopWorkoutTicker();
 
-    const userId = await resolveOfflineUserId();
-
-    if (!userId) {
-      finishSaving();
-      return;
-    }
-
     const durationMinutes = Math.max(1, Math.round(finalElapsedSeconds / 60));
     const offlineSets = current.sets.map((set) => ({
       exercise_id: set.exercise_id,
@@ -835,80 +830,34 @@ export default function StartWorkoutScreen() {
       rest_seconds: Number(set.rest_seconds) || null,
     }));
 
-    async function saveOfflineCopy() {
-      await createOfflineWorkout({
+    try {
+      const pending = await createOfflineWorkout({
         workout_date: getTodayDateString(),
         workout_type: current.workoutType || selectedPlan.type,
         duration_minutes: durationMinutes,
+        duration_seconds: finalElapsedSeconds,
         notes: current.notes.trim() || null,
         recovery: recoveryCheckIn,
         sets: offlineSets,
       });
 
-      finishSaving();
+      const online = await isOnline().catch(() => false);
+      let calories: number | null = null;
+      const synced = online && await syncOfflineWorkout(pending, (value) => { calories = value; });
       resetWorkoutSession();
       showAlert({
-        title: "Workout saved offline",
-        message: "It will sync to Supabase when you are online.",
+        title: synced ? "Workout saved" : "Workout saved offline",
+        message: synced ? sessionCaloriesLabel(calories) : "Your workout will sync and get a calorie estimate when you are online.",
         confirmText: "OK",
         onConfirm: () => router.back(),
       });
+    } catch (error) {
+      console.log("Save workout on this device:", error);
+      setWorkoutSession({ sessionStarted: true, isPaused: true });
+      showAlert({ title: "Workout could not be saved", message: "Your session is still open. Try saving again." });
+    } finally {
+      finishSaving();
     }
-
-    if (!(await isOnline())) {
-      await saveOfflineCopy();
-      return;
-    }
-
-    const { data: workout, error: workoutError } = await supabase
-      .from("workouts")
-      .insert({
-        user_id: userId,
-        workout_date: getTodayDateString(),
-        workout_type: current.workoutType || selectedPlan.type,
-        duration_minutes: durationMinutes,
-        notes: current.notes.trim() || null,
-        ...recoveryCheckIn,
-      })
-      .select("id")
-      .single();
-
-    if (workoutError || !workout) {
-      console.log("Create workout error:", workoutError);
-      await saveOfflineCopy();
-      return;
-    }
-
-    const rows = offlineSets.map((set) => ({
-      user_id: userId,
-      workout_id: workout.id,
-      exercise_id: set.exercise_id,
-      set_number: set.set_number,
-      reps: set.reps,
-      weight_kg: set.weight_kg,
-      rest_seconds: set.rest_seconds,
-    }));
-
-    const { error: setsError } = await supabase
-      .from("workout_sets")
-      .insert(rows);
-
-    if (setsError) {
-      console.log("Save sets error:", setsError);
-      await supabase.from("workouts").delete().eq("id", workout.id);
-      await saveOfflineCopy();
-      return;
-    }
-
-    finishSaving();
-    resetWorkoutSession();
-
-    showAlert({
-      title: "Workout saved",
-      message: "Your workout was logged successfully.",
-      confirmText: "OK",
-      onConfirm: () => router.back(),
-    });
   }
 
   function handleClosePress() {

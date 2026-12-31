@@ -36,6 +36,7 @@ import {
   WORKOUT_PLANS,
 } from "@/app/components/shared";
 import { loadWebWorkouts, saveWebWorkout, type SyncState } from "@/lib/webData";
+import { useWebAccountId } from "@/lib/webAccount";
 import {
   clearStoredWorkoutSession,
   getWorkoutTimers,
@@ -43,6 +44,7 @@ import {
   writeStoredWorkoutSession,
   type WorkoutClock,
 } from "@/lib/workoutSessionStore";
+import { sessionCaloriesLabel } from "../../../../../mobile/lib/sessionEnergy";
 import { appAlert, appConfirm, appToast } from "@/lib/sweetAlert";
 
 const REST_OPTIONS = [30, 60, 90, 120, 180, 240, 300];
@@ -76,6 +78,7 @@ function playRestCompleteSound() {
 }
 
 export default function WorkoutSessionPage() {
+  const userId = useWebAccountId();
   const params = useSearchParams();
   const routeSplitParam = params.get("split");
   const firstTrainingSplit = getInitialSplit(routeSplitParam);
@@ -135,7 +138,7 @@ export default function WorkoutSessionPage() {
   }, []);
 
   useEffect(() => {
-    const stored = readStoredWorkoutSession();
+    const stored = readStoredWorkoutSession(userId);
 
     if (stored) {
       const restoredAt = Date.now();
@@ -159,7 +162,7 @@ export default function WorkoutSessionPage() {
     }
 
     setRestoredSession(true);
-  }, []);
+  }, [userId]);
 
   useEffect(() => {
     if (!started || paused) return;
@@ -196,11 +199,11 @@ export default function WorkoutSessionPage() {
     if (!restoredSession) return;
 
     if (!started) {
-      clearStoredWorkoutSession();
+      clearStoredWorkoutSession(userId);
       return;
     }
 
-    writeStoredWorkoutSession({
+    writeStoredWorkoutSession(userId, {
       selectedType,
       selectedExerciseIds: Array.from(selectedExerciseIds),
       started,
@@ -220,6 +223,7 @@ export default function WorkoutSessionPage() {
     selectedType,
     sets,
     started,
+    userId,
   ]);
 
   useEffect(() => {
@@ -496,7 +500,7 @@ export default function WorkoutSessionPage() {
       ...recoveryCheckIn,
       sets,
     };
-    const savedWorkout = await saveWebWorkout(workout);
+    const savedWorkout = await saveWebWorkout(workout, userId, elapsedAtSave);
 
     if (!savedWorkout) {
       setSaving(false);
@@ -515,9 +519,9 @@ export default function WorkoutSessionPage() {
     setRestExerciseId(null);
     setSets([]);
     setNotes("");
-    clearStoredWorkoutSession();
+    clearStoredWorkoutSession(userId);
     setSaving(false);
-    await appToast("Workout saved");
+    await appAlert("Workout saved", sessionCaloriesLabel(savedWorkout.calories_burned), "success");
   }
 
   return (

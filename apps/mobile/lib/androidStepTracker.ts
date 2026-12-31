@@ -31,9 +31,11 @@ type MxrvsStepTrackerModule = {
     weightKg: number | null,
     heightCm: number | null,
   ): Promise<NativeStepSnapshot>;
-  archiveCurrentActivityAsync(): Promise<NativeArchivedActivity[]>;
-  getArchivedActivitiesAsync(): Promise<NativeArchivedActivity[]>;
-  removeArchivedActivityAsync(
+  setActivityOwnerAsync?(owner: string | null): Promise<void>;
+  archiveOwnedActivityAsync?(owner: string): Promise<void>;
+  getOwnedArchivedActivitiesAsync?(owner: string): Promise<NativeArchivedActivity[]>;
+  removeOwnedArchivedActivityAsync?(
+    owner: string,
     activityDate: string,
     syncedSteps: number,
   ): Promise<void>;
@@ -46,6 +48,10 @@ const nativeModule =
 
 export function hasNativeAndroidStepTracker() {
   return nativeModule !== null;
+}
+
+export function hasOwnedNativeAndroidActivity() {
+  return typeof nativeModule?.setActivityOwnerAsync === "function";
 }
 
 export async function isNativeAndroidStepTrackerAvailable() {
@@ -78,17 +84,22 @@ export async function setNativeAndroidBodyMetrics(
   return nativeModule?.setBodyMetricsAsync(weightKg, heightCm) ?? null;
 }
 
-export async function archiveCurrentNativeAndroidActivity() {
-  return nativeModule?.archiveCurrentActivityAsync() ?? [];
+export async function setNativeAndroidActivityOwner(owner: string | null) {
+  await nativeModule?.setActivityOwnerAsync?.(owner);
 }
 
-export async function getNativeAndroidArchivedActivities() {
-  return nativeModule?.getArchivedActivitiesAsync() ?? [];
+export async function archiveCurrentNativeAndroidActivity(owner: string) {
+  await nativeModule?.archiveOwnedActivityAsync?.(owner);
+}
+
+export async function getNativeAndroidArchivedActivities(owner: string) {
+  return nativeModule?.getOwnedArchivedActivitiesAsync?.(owner) ?? [];
 }
 
 export async function removeNativeAndroidArchivedActivity(
+  owner: string,
   activityDate: string,
   syncedSteps: number,
 ) {
-  return nativeModule?.removeArchivedActivityAsync(activityDate, syncedSteps);
+  await nativeModule?.removeOwnedArchivedActivityAsync?.(owner, activityDate, syncedSteps);
 }

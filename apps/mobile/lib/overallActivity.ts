@@ -1,171 +1,132 @@
 import {
   archiveCurrentNativeAndroidActivity,
   getNativeAndroidArchivedActivities,
-  hasNativeAndroidStepTracker,
+  hasOwnedNativeAndroidActivity,
   removeNativeAndroidArchivedActivity,
   type NativeArchivedActivity,
 } from "@/lib/androidStepTracker";
 import {
+  getDailyActivityOwner,
   getDailyActivitySnapshot,
   refreshDailyActivity,
   type DailyActivity,
 } from "@/lib/dailyActivity";
 import { isOnline } from "@/lib/offlineCardio";
-import { resolveOfflineUserId } from "@/lib/offlineUser";
 import { supabase } from "@/lib/supabase";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Platform } from "react-native";
 
-const PENDING_OVERALL_ACTIVITY_KEY = "pending_overall_activity_v1";
+const activityQueueKey = (owner: string) => `pending_overall_activity_v2:${owner}`;
+type SyncResult = { synced: number; remaining: number };
 
-type ArchivedActivity = {
-  activityDate: string;
-  steps: number;
-  durationSeconds: number;
-  caloriesBurned: number;
-  source: "native" | "javascript";
-};
-
-let syncPromise: Promise<{ synced: number; remaining: number }> | null = null;
+const syncByOwner = new Map<string, Promise<SyncResult>>();
+let queueUpdate = Promise.resolve();
 let archiveTimer: ReturnType<typeof setTimeout> | null = null;
 
-async function getJavaScriptQueue() {
-  const raw = await AsyncStorage.getItem(PENDING_OVERALL_ACTIVITY_KEY);
-  return raw ? (JSON.parse(raw) as ArchivedActivity[]) : [];
+async function getJavaScriptQueue(owner: string) {
+  const raw = await AsyncStorage.getItem(activityQueueKey(owner));
+  return raw ? (JSON.parse(raw) as NativeArchivedActivity[]) : [];
 }
 
-async function saveJavaScriptQueue(queue: ArchivedActivity[]) {
-  await AsyncStorage.setItem(PENDING_OVERALL_ACTIVITY_KEY, JSON.stringify(queue));
+function updateJavaScriptQueue(
+  owner: string,
+  change: (queue: NativeArchivedActivity[]) => NativeArchivedActivity[],
+) {
+  const update = queueUpdate.then(async () => {
+    const queue = change(await getJavaScriptQueue(owner));
+    await AsyncStorage.setItem(activityQueueKey(owner), JSON.stringify(queue));
+  });
+  queueUpdate = update.catch(() => {});
+  return update;
 }
 
-async function queueJavaScriptSnapshot(activity: DailyActivity) {
-  const current = await getJavaScriptQueue();
-  const archived: ArchivedActivity = {
+function queueJavaScriptSnapshot(owner: string, activity: DailyActivity) {
+  const archived = {
     activityDate: activity.date,
     steps: activity.steps,
     durationSeconds: activity.movingSeconds,
     caloriesBurned: activity.caloriesBurned,
-    source: "javascript",
   };
-  await saveJavaScriptQueue([
-    ...current.filter((item) => item.activityDate !== archived.activityDate),
-    archived,
+  return updateJavaScriptQueue(owner, (queue) => {
+    const previous = queue.find((item) => item.activityDate === archived.activityDate);
+    if (previous && previous.steps > archived.steps) return queue;
+    return [...queue.filter((item) => item.activityDate !== archived.activityDate), archived];
+  });
+}
+
+function hasNativeArchive() {
+  return Platform.OS === "android" && hasOwnedNativeAndroidActivity();
+}
+
+async function collectPendingActivities(owner: string) {
+  const [javascript, native] = await Promise.all([
+    getJavaScriptQueue(owner),
+    hasNativeArchive() ? getNativeAndroidArchivedActivities(owner) : [],
   ]);
-}
-
-async function collectPendingActivities() {
-  const javascript = await getJavaScriptQueue();
-  const native: ArchivedActivity[] =
-    Platform.OS === "android" && hasNativeAndroidStepTracker()
-      ? (await getNativeAndroidArchivedActivities()).map(
-          (item: NativeArchivedActivity) => ({ ...item, source: "native" }),
-        )
-      : [];
-  const byDate = new Map<string, ArchivedActivity>();
-
+  const byDate = new Map<string, NativeArchivedActivity>();
   for (const item of [...javascript, ...native]) {
-    const existing = byDate.get(item.activityDate);
-    if (!existing || item.steps >= existing.steps) byDate.set(item.activityDate, item);
+    const previous = byDate.get(item.activityDate);
+    if (!previous || item.steps >= previous.steps) byDate.set(item.activityDate, item);
   }
-
-  return [...byDate.values()].sort((a, b) =>
-    a.activityDate.localeCompare(b.activityDate),
-  );
+  return [...byDate.values()].sort((a, b) => a.activityDate.localeCompare(b.activityDate));
 }
 
-async function removeSyncedActivity(activity: ArchivedActivity) {
-  const javascript = await getJavaScriptQueue();
-  await saveJavaScriptQueue(
-    javascript.filter(
-      (item) =>
-        item.activityDate !== activity.activityDate ||
-        item.steps > activity.steps,
-    ),
-  );
-  if (Platform.OS === "android" && hasNativeAndroidStepTracker()) {
-    await removeNativeAndroidArchivedActivity(
-      activity.activityDate,
-      activity.steps,
-    );
+async function removeSyncedActivity(owner: string, activity: NativeArchivedActivity) {
+  await updateJavaScriptQueue(owner, (queue) => queue.filter(
+    (item) => item.activityDate !== activity.activityDate || item.steps > activity.steps,
+  ));
+  if (hasNativeArchive()) {
+    await removeNativeAndroidArchivedActivity(owner, activity.activityDate, activity.steps);
   }
 }
 
-async function upsertOverallActivity(
-  userId: string,
-  activity: ArchivedActivity,
-) {
-  const now = new Date().toISOString();
-  const payload = {
-    user_id: userId,
-    activity_date: activity.activityDate,
-    steps: Math.max(0, Math.floor(activity.steps)),
-    calories_burned: Math.max(0, activity.caloriesBurned),
-    duration_seconds: Math.max(0, Math.floor(activity.durationSeconds)),
-    updated_at: now,
-  };
-  const { data: existing, error: lookupError } = await supabase
-    .from("overall_activity")
-    .select("id")
-    .eq("user_id", userId)
-    .eq("activity_date", activity.activityDate)
-    .limit(1)
-    .maybeSingle();
+async function runSync(owner: string): Promise<SyncResult> {
+  const pending = await collectPendingActivities(owner);
+  if (!(await isOnline())) return { synced: 0, remaining: pending.length };
 
-  if (lookupError) throw lookupError;
-
-  if (existing?.id) {
-    const { error } = await supabase
-      .from("overall_activity")
-      .update(payload)
-      .eq("id", existing.id);
-    if (error) throw error;
-    return;
-  }
-
-  const { error } = await supabase
-    .from("overall_activity")
-    .insert({ ...payload, created_at: now });
-  if (error) throw error;
-}
-
-async function runSync() {
-  if (!(await isOnline())) {
-    return { synced: 0, remaining: (await collectPendingActivities()).length };
-  }
-  const userId = await resolveOfflineUserId();
-  if (!userId) {
-    return { synced: 0, remaining: (await collectPendingActivities()).length };
-  }
-  const pending = await collectPendingActivities();
   let synced = 0;
-
   for (const activity of pending) {
+    if (getDailyActivityOwner() !== owner) break;
     try {
-      await upsertOverallActivity(userId, activity);
-      await removeSyncedActivity(activity);
-      synced += 1;
+      const { error } = await supabase.rpc("sync_overall_activity", {
+        p_user_id: owner,
+        p_activity_date: activity.activityDate,
+        p_steps: Math.max(0, Math.floor(activity.steps)),
+        p_duration_seconds: Math.max(0, Math.floor(activity.durationSeconds)),
+        p_calories_burned: Math.max(0, activity.caloriesBurned),
+      });
+      if (error) throw error;
+      await removeSyncedActivity(owner, activity);
+      synced++;
     } catch (error) {
       console.log("Overall activity sync error:", error);
     }
   }
-
-  return { synced, remaining: (await collectPendingActivities()).length };
+  return { synced, remaining: (await collectPendingActivities(owner)).length };
 }
 
 export async function syncArchivedOverallActivities() {
-  if (syncPromise) return syncPromise;
-  syncPromise = runSync().finally(() => {
-    syncPromise = null;
-  });
-  return syncPromise;
+  const owner = getDailyActivityOwner();
+  if (!owner) return { synced: 0, remaining: 0 };
+
+  const active = syncByOwner.get(owner);
+  if (active) return active;
+  const sync = runSync(owner).finally(() => syncByOwner.delete(owner));
+  syncByOwner.set(owner, sync);
+  return sync;
 }
 
 export async function archiveCurrentOverallActivity() {
-  if (Platform.OS === "android" && hasNativeAndroidStepTracker()) {
-    await archiveCurrentNativeAndroidActivity();
+  const owner = getDailyActivityOwner();
+  if (!owner) return { synced: 0, remaining: 0 };
+
+  if (hasNativeArchive()) {
+    await archiveCurrentNativeAndroidActivity(owner);
   } else {
     const refreshed = await refreshDailyActivity().catch(() => null);
-    await queueJavaScriptSnapshot(refreshed ?? getDailyActivitySnapshot());
+    if (getDailyActivityOwner() === owner) {
+      await queueJavaScriptSnapshot(owner, refreshed ?? getDailyActivitySnapshot());
+    }
   }
   return syncArchivedOverallActivities();
 }

@@ -1,15 +1,19 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { MacroBreakdown, MacroPlanFields } from "@/app/components/MacroPlan";
+import { useMacroPlanner } from "../../../mobile/lib/useMacroPlanner";
 import { formatDate, MiniStat } from "@/app/components/shared";
 import { supabase } from "@/lib/supabase";
 import {
-  ACTIVITY_LEVELS, calculateTargets, estimatedPhaseDraft, phaseDraft, PHASE_LABELS, TARGET_FIELDS,
-  type FitnessPhase, type PhaseDraft, type PhaseKind,
+  ACTIVITY_LEVELS, phaseCalculationSummary, phaseDraft, PHASE_LABELS, TARGET_FIELDS,
+  type FitnessPhase, type PhaseCalculationSnapshot, type PhaseDraft, type PhaseKind,
 } from "../../../mobile/lib/fitnessPhases";
 import { useFitnessPhases } from "../../../mobile/lib/useFitnessPhases";
+import { usePhaseCalculator } from "../../../mobile/lib/usePhaseCalculator";
+import { describeBodyComposition, describeFitnessActivity, describeObservedMaintenance, fitnessMacroContext } from "../../../mobile/lib/personalFitnessData";
 
-export default function FitnessPhases({ weight, height }: { weight?: number | null; height?: number | null }) {
+export default function FitnessPhases({ userId }: { userId: string }) {
   const { rows, current, today, loading, saving, error, refresh, save } = useFitnessPhases(supabase);
   const [editor, setEditor] = useState<{ row?: FitnessPhase } | null>(null);
 
@@ -38,12 +42,13 @@ export default function FitnessPhases({ weight, height }: { weight?: number | nu
             </div>
             <button className="button update" type="button" onClick={() => setEditor({ row: current })}>Edit current phase</button>
           </div>
+          {current.calculation_snapshot && <p className="muted">{phaseCalculationSummary(current.calculation_snapshot)}</p>}
           <div className="row wrap">
             {TARGET_FIELDS.map(({ key, label, unit }) => <MiniStat key={key} label={label} value={`${current[key]} ${unit}`} />)}
           </div>
         </>
       )}
-      {editor && <PhaseEditor row={editor.row} weight={weight} height={height} saving={saving} save={save} close={() => setEditor(null)} />}
+      {editor && <PhaseEditor row={editor.row} userId={userId} saving={saving} save={save} close={() => setEditor(null)} />}
       {rows.some((row) => row.id !== current?.id) && (
         <details>
           <summary>Other phases</summary>
@@ -52,6 +57,7 @@ export default function FitnessPhases({ weight, height }: { weight?: number | nu
               <div>
                 <strong>{PHASE_LABELS[row.phase]}</strong>{" "}
                 <small className="muted">{formatDate(row.start_date)} · Target end {formatDate(row.target_end_date)} · {row.start_date > today ? "Scheduled" : "Past"}</small>
+                {row.calculation_snapshot && <p className="muted">{phaseCalculationSummary(row.calculation_snapshot)}</p>}
                 <div className="muted">{TARGET_FIELDS.map(({ key, label, unit }) => `${label} ${row[key]} ${unit}`).join(" · ")}</div>
               </div>
               <button type="button" className="button update" onClick={() => setEditor({ row })}>Edit</button>
@@ -63,14 +69,23 @@ export default function FitnessPhases({ weight, height }: { weight?: number | nu
   );
 }
 
-function PhaseEditor({ row, weight, height, saving, save, close }: {
-  row?: FitnessPhase; weight?: number | null; height?: number | null; saving: boolean;
-  save: (draft: PhaseDraft, id?: string) => Promise<boolean>; close: () => void;
+function PhaseEditor({ row, userId, saving, save, close }: {
+  row?: FitnessPhase; userId: string; saving: boolean;
+  save: (draft: PhaseDraft, id?: string, snapshot?: PhaseCalculationSnapshot) => Promise<boolean>; close: () => void;
 }) {
   const [draft, setDraft] = useState(() => phaseDraft(row));
-  const [inputs, setInputs] = useState({ weight: String(weight ?? ""), height: String(height ?? ""), age: "", sex: "", activity: "" });
+  const calculatorData = usePhaseCalculator(supabase, userId, "/api/assistant");
+  const { inputs, profile, activity, observed, missing, loading, profileError, retry, heraBusy, heraError } = calculatorData;
+  const planner = useMacroPlanner(row, draft, setDraft, {
+    ...fitnessMacroContext(profile, activity, Number(inputs.weight) || null),
+    age: inputs.age.trim() ? Number(inputs.age) : null,
+  });
+  function setInput(key: keyof typeof inputs, value: string) {
+    calculatorData.edit(key, value);
+    setEstimate(undefined);
+  }
   const [error, setError] = useState("");
-  const [estimate, setEstimate] = useState<number>();
+  const [estimate, setEstimate] = useState<ReturnType<typeof calculatorData.estimate>>();
   const dialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -89,19 +104,30 @@ function PhaseEditor({ row, weight, height, saving, save, close }: {
     setError("");
     setEstimate(undefined);
     try {
-      const result = calculateTargets({ ...inputs, phase: draft.phase });
-      setEstimate(result.maintenance);
-      setDraft(estimatedPhaseDraft(draft, result.targets));
+      setEstimate(calculatorData.estimate(draft.phase));
     } catch (problem) {
       setError((problem as Error).message);
     }
+  }
+
+  async function askHera() {
+    setEstimate(undefined);
+    setError("");
+    const suggestion = await calculatorData.estimateWithHera(draft.phase);
+    if (suggestion) setEstimate(suggestion);
+  }
+
+  function applyEstimate() {
+    if (!estimate) return;
+    planner.applyEstimate(estimate);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
     try {
-      if (await save(draft, row?.id)) {
+      const prepared = planner.prepareSave();
+      if (await save(prepared.draft, row?.id, prepared.snapshot)) {
         dialog.current?.close();
         close();
       }
@@ -109,6 +135,19 @@ function PhaseEditor({ row, weight, height, saving, save, close }: {
       setError((problem as Error).message);
     }
   }
+
+  const targetPreview = estimate && (
+    <div className="stack">
+      <p role="status">{estimate.snapshot.equation} · BMR {estimate.bmr.toLocaleString()} kcal/day × {estimate.multiplier} · Estimated TDEE {estimate.maintenance.toLocaleString()} kcal/day</p>
+      <p className="muted">Suggested target {estimate.targets.target_calories.toLocaleString()} kcal/day.{estimate.snapshot.temporary_inputs.length ? ` Temporary inputs: ${estimate.snapshot.temporary_inputs.join(", ")}.` : ""}</p>
+      {estimate.assessment && <>
+        <p>{estimate.assessment.explanation}</p>
+        <p className="muted">{estimate.assessment.activitySummary}</p>
+      </>}
+      <MacroBreakdown plan={estimate.macroPlan} />
+      <div><button type="button" className="button update" onClick={applyEstimate} disabled={heraBusy}>Apply suggested targets</button></div>
+    </div>
+  );
 
   return (
     <dialog ref={dialog} className="fitness-phase-dialog" aria-labelledby="fitness-phase-editor-title" onCancel={(event) => {
@@ -120,34 +159,45 @@ function PhaseEditor({ row, weight, height, saving, save, close }: {
         <p className="muted">HERA uses the latest phase that has started. The target end date is a planning milestone.</p>
         <fieldset className="stack fitness-phase-fields" disabled={saving}>
           <div className="grid two-col">
-            <label>Phase<select className="input" value={draft.phase} onChange={(e) => { setDraft({ ...draft, phase: e.target.value as PhaseKind }); setEstimate(undefined); }}>
+            <label>Phase<select className="input" disabled={heraBusy} value={draft.phase} onChange={(e) => { setDraft({ ...draft, phase: e.target.value as PhaseKind }); setEstimate(undefined); }}>
               {Object.entries(PHASE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select></label>
             <label>Start date<input className="input" type="date" required value={draft.start_date} onChange={(e) => setDraft({ ...draft, start_date: e.target.value })} /></label>
             <label>Target end date<input className="input" type="date" min={draft.start_date} required value={draft.target_end_date} onChange={(e) => setDraft({ ...draft, target_end_date: e.target.value })} /></label>
           </div>
+          <div><button type="button" className="button" onClick={() => void askHera()} disabled={heraBusy}>{heraBusy ? "HERA is reviewing activity…" : "Estimate with HERA"}</button></div>
+          {heraError && <p role="alert">{heraError}</p>}
+          {estimate?.assessment && targetPreview}
           <details>
-            <summary>Calculate daily targets</summary>
+            <summary>Manual calculator</summary>
+            {loading && <p role="status">Loading current measurements…</p>}
+            {profileError && <div className="row wrap">
+              <p role="alert">Couldn’t refresh the profile. You can retry or enter targets manually.</p>
+              <button type="button" className="button" onClick={retry}>Retry profile</button>
+            </div>}
+            {!loading && !profileError && missing.length > 0 && <>
+              <p className="muted">Missing profile inputs · {missing.join(", ")}. Complete Personal Information or Body Stats, enter values for this estimate, or set targets manually.</p>
+              <button type="button" className="button" onClick={dismiss}>Back to Profile</button>
+            </>}
+            {profile?.bmi != null && <p className="muted">Latest BMI {profile.bmi.toFixed(2)}.</p>}
+            {activity && <p className="muted">{describeFitnessActivity(activity)}</p>}
+            {observed && <p className="muted">{describeObservedMaintenance(observed)}</p>}
             <div className="grid two-col fitness-phase-history">
-              {([["weight", "Weight (kg)"], ["height", "Height (cm)"], ["age", "Age"]] as const).map(([key, label]) => (
-                <label key={key}>{label}<input className="input" inputMode={key === "age" ? "numeric" : "decimal"} value={inputs[key]} onChange={(e) => setInputs({ ...inputs, [key]: e.target.value })} /></label>
+              {([["weight", "Weight for BMR (kg)"], ["height", "Height (cm)"], ["age", "Age"]] as const).map(([key, label]) => (
+                <label key={key}>{label}<input className="input" inputMode={key === "age" ? "numeric" : "decimal"} value={inputs[key]} onChange={(e) => setInput(key, e.target.value)} /></label>
               ))}
-              <label>Sex used by formula<select className="input" value={inputs.sex} onChange={(e) => setInputs({ ...inputs, sex: e.target.value })}>
+              <label>Sex used by formula<select className="input" value={inputs.sex} onChange={(e) => setInput("sex", e.target.value)}>
                 <option value="">Choose</option><option value="female">Female</option><option value="male">Male</option>
               </select></label>
-              <label>Activity level<select className="input" value={inputs.activity} onChange={(e) => setInputs({ ...inputs, activity: e.target.value })}>
+              <label>Activity level<select className="input" value={inputs.activity} onChange={(e) => setInput("activity", e.target.value)}>
                 <option value="">Choose</option>{ACTIVITY_LEVELS.map(({ label, factor }) => <option key={factor} value={factor}>{label}</option>)}
               </select></label>
             </div>
-            <p className="muted">The estimate splits calories into 25% protein, 50% carbs, and 25% fat. You can edit the targets before saving.</p>
-            <button type="button" className="button" onClick={calculate}>Fill targets from estimate</button>
-            {estimate !== undefined && <p role="status">Estimated maintenance {estimate.toLocaleString()} kcal/day</p>}
+            <button type="button" className="button" onClick={calculate} disabled={loading || heraBusy}>Estimate daily targets</button>
+            {estimate && !estimate.assessment && targetPreview}
           </details>
-          <div className="grid two-col">
-            {TARGET_FIELDS.map(({ key, label, unit, min, max }) => (
-              <label key={key}>{label} ({unit}/day)<input className="input" required type="number" step="0.01" min={min} max={max} value={draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })} /></label>
-            ))}
-          </div>
+          {profile && <p className="muted">{describeBodyComposition(profile)}</p>}
+          <MacroPlanFields draft={draft} planner={planner} />
           {error && <p role="alert">{error}</p>}
           <div className="row wrap">
             <button className={row ? "button update" : "button primary"} type="submit">{saving ? "Saving…" : "Save phase"}</button>

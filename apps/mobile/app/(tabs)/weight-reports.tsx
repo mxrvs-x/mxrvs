@@ -2,6 +2,7 @@ import PaginationControls from "@/components/PaginationControls";
 import LogBodyWeightModal from "@/components/LogBodyWeightModal";
 import { loadBodyWeightLogs, type BodyWeightLogRecord } from "@/lib/offlineWeight";
 import { AppTheme, useTheme } from "@/lib/theme";
+import { missingWeighInConditions, weighInDetails } from "@/lib/weighIn";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Pencil, X } from "lucide-react-native";
 import { Fragment, useCallback, useMemo, useState } from "react";
@@ -64,6 +65,7 @@ export default function WeightReportsScreen() {
   const [logs, setLogs] = useState<BodyWeightLogRecord[]>([]);
   const [page, setPage] = useState(1);
   const [editingLog, setEditingLog] = useState<BodyWeightLogRecord | null>(null);
+  const [expandedLog, setExpandedLog] = useState<string | null>(null);
 
   const dailyLogs = useMemo(() => latestDailyLogs(logs), [logs]);
   const descendingLogs = useMemo(() => [...dailyLogs].reverse(), [dailyLogs]);
@@ -269,38 +271,55 @@ export default function WeightReportsScreen() {
               Recent Logs
             </Text>
 
-            {paginatedLogs.map((log) => (
-              <View key={log.id} style={logRowStyle(theme)}>
-                <View>
-                  <Text style={{ color: theme.colors.text, fontWeight: "900" }}>
-                    {formatDate(log.date)}
-                  </Text>
-                  <Text style={{ color: theme.colors.textMuted, marginTop: 2 }}>
-                    {log.body_fat_percent != null
-                      ? `${formatNumber(n(log.body_fat_percent), "%")} body fat`
-                      : "Body fat not logged"}
-                  </Text>
-                  {log.offline && <Text style={{ color: theme.colors.textMuted }}>Pending sync</Text>}
+            {paginatedLogs.map((log) => {
+              const expanded = expandedLog === log.id;
+              const details = expanded ? weighInDetails(log) : [];
+              return (
+                <View key={log.id} style={logRowStyle(theme)}>
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                    <Pressable accessibilityRole="button" accessibilityState={{ expanded }}
+                      accessibilityLabel={`Weigh-in details for ${formatDate(log.date)}`}
+                      onPress={() => setExpandedLog(expanded ? null : log.id)}
+                      style={{ flex: 1, minHeight: 44, justifyContent: "center" }}>
+                      <Text style={{ color: theme.colors.text, fontWeight: "900" }}>
+                        {formatDate(log.date)}
+                      </Text>
+                      <Text style={{ color: theme.colors.textMuted, marginTop: 2 }}>
+                        {log.body_fat_percent != null
+                          ? `${formatNumber(n(log.body_fat_percent), "%")} body fat`
+                          : "Body fat not logged"}
+                      </Text>
+                      {log.offline && <Text style={{ color: theme.colors.textMuted }}>
+                        {missingWeighInConditions(log).length ? "Add weigh-in conditions to sync" : "Pending sync"}
+                      </Text>}
+                    </Pressable>
+                    <Text style={{ color: theme.colors.text, fontSize: 18, fontWeight: "900" }}>
+                      {formatNumber(n(log.weight_kg), " kg")}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Update weight for ${formatDate(log.date)}`}
+                      onPress={() => setEditingLog(log)}
+                      style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}
+                    >
+                      <Pencil size={18} color={theme.colors.primary} />
+                    </Pressable>
+                  </View>
+                  {expanded && <View style={{ gap: 6, paddingTop: 8, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
+                    {details.map(({ label, value }) => (
+                      <Text key={label} style={{ color: theme.colors.text }}>{label} · {value}</Text>
+                    ))}
+                    {log.weigh_in_notes && <>
+                      <Text style={{ color: theme.colors.text, fontWeight: "800" }}>Additional notes</Text>
+                      <Text style={{ color: theme.colors.text }}>{log.weigh_in_notes}</Text>
+                    </>}
+                    {details.length === 0 && !log.weigh_in_notes && (
+                      <Text style={{ color: theme.colors.textMuted }}>No conditions recorded.</Text>
+                    )}
+                  </View>}
                 </View>
-                <Text
-                  style={{
-                    color: theme.colors.text,
-                    fontSize: 18,
-                    fontWeight: "900",
-                  }}
-                >
-                  {formatNumber(n(log.weight_kg), " kg")}
-                </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Update weight for ${formatDate(log.date)}`}
-                  onPress={() => setEditingLog(log)}
-                  style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}
-                >
-                  <Pencil size={18} color={theme.colors.primary} />
-                </Pressable>
-              </View>
-            ))}
+              );
+            })}
             <PaginationControls
               page={safePage}
               totalPages={totalPages}
@@ -525,9 +544,6 @@ function logRowStyle(theme: AppTheme) {
     backgroundColor: theme.colors.surface,
     borderWidth: 1,
     borderColor: theme.colors.border,
-    flexDirection: "row" as const,
-    justifyContent: "space-between" as const,
-    alignItems: "center" as const,
-    gap: 12,
+    gap: 8,
   };
 }

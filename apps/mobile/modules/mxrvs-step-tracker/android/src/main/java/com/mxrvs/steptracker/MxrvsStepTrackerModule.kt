@@ -63,17 +63,21 @@ class MxrvsStepTrackerModule : Module() {
       StepTrackerStore.snapshot(context)
     }
 
-    AsyncFunction("archiveCurrentActivityAsync") {
-      StepTrackerStore.archiveCurrentActivity(context)
-      StepTrackerStore.getArchivedActivities(context)
+    AsyncFunction("setActivityOwnerAsync") { owner: String? ->
+      StepTrackerStore.setOwner(context, owner)
+      ActivityWidgetProvider.updateAll(context)
     }
 
-    AsyncFunction("getArchivedActivitiesAsync") {
-      StepTrackerStore.getArchivedActivities(context)
+    AsyncFunction("archiveOwnedActivityAsync") { owner: String ->
+      StepTrackerStore.archiveCurrentActivity(context, owner)
     }
 
-    AsyncFunction("removeArchivedActivityAsync") { activityDate: String, syncedSteps: Int ->
-      StepTrackerStore.removeArchivedActivity(context, activityDate, syncedSteps)
+    AsyncFunction("getOwnedArchivedActivitiesAsync") { owner: String ->
+      StepTrackerStore.getArchivedActivities(context, owner)
+    }
+
+    AsyncFunction("removeOwnedArchivedActivityAsync") { owner: String, activityDate: String, syncedSteps: Int ->
+      StepTrackerStore.removeArchivedActivity(context, owner, activityDate, syncedSteps)
     }
   }
 }

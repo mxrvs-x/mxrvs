@@ -18,7 +18,7 @@ import {
 import {
   deleteWebExercise,
   dedupeWebExercises,
-  loadWebWorkouts,
+  loadWebExercises,
   saveWebExercise,
   type SyncState,
 } from "@/lib/webData";
@@ -48,7 +48,7 @@ export default function WorkoutSetupPage() {
   useEffect(() => {
     let active = true;
 
-    loadWebWorkouts().then((data) => {
+    loadWebExercises().then((data) => {
       if (!active) return;
       if (!data) {
         void appAlert(
@@ -58,7 +58,7 @@ export default function WorkoutSetupPage() {
         );
         return;
       }
-      setExercises(data.exercises);
+      setExercises(data);
       setSyncState("supabase");
     });
 
@@ -107,9 +107,9 @@ export default function WorkoutSetupPage() {
       setExercises((current) => dedupeWebExercises([...current, savedExercise]));
     }
 
-    const refreshed = await loadWebWorkouts();
+    const refreshed = await loadWebExercises();
     if (refreshed) {
-      setExercises(refreshed.exercises);
+      setExercises(refreshed);
     }
 
     setExerciseForm(null);

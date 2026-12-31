@@ -6,7 +6,6 @@ export type ParsedManualCardioEntry = {
   distanceKm: number;
   durationSeconds: number;
   steps: number;
-  caloriesBurned: number;
 };
 
 type ManualCardioInput = {
@@ -15,8 +14,6 @@ type ManualCardioInput = {
   distanceKm: string;
   durationMinutes: string;
   steps: string;
-  caloriesBurned: string;
-  weightKg: number | null;
 };
 
 export type ManualCardioParseResult =
@@ -47,6 +44,9 @@ export function parseManualCardioEntry(
     return { entry: null, error: "Enter a valid date in YYYY-MM-DD format." };
   }
 
+  if (input.cardioType !== "walking" && input.cardioType !== "running") {
+    return { entry: null, error: "Choose walking or running." };
+  }
   const distanceKm = numberFromInput(input.distanceKm);
   if (!Number.isFinite(distanceKm) || distanceKm <= 0) {
     return { entry: null, error: "Distance must be greater than zero." };
@@ -62,24 +62,6 @@ export function parseManualCardioEntry(
     return { entry: null, error: "Steps must be a whole number or left blank." };
   }
 
-  const enteredCalories = input.caloriesBurned.trim()
-    ? numberFromInput(input.caloriesBurned)
-    : null;
-  if (
-    enteredCalories !== null &&
-    (!Number.isFinite(enteredCalories) || enteredCalories < 0)
-  ) {
-    return { entry: null, error: "Calories cannot be negative." };
-  }
-
-  const weightKg = Number(input.weightKg);
-  const estimatedCalories =
-    Number.isFinite(weightKg) && weightKg > 0
-      ? Math.round(
-          weightKg * distanceKm * (input.cardioType === "running" ? 1 : 0.5),
-        )
-      : 0;
-
   return {
     entry: {
       sessionDate,
@@ -87,10 +69,6 @@ export function parseManualCardioEntry(
       distanceKm: Number(distanceKm.toFixed(3)),
       durationSeconds: Math.max(1, Math.round(durationMinutes * 60)),
       steps,
-      caloriesBurned:
-        enteredCalories === null
-          ? estimatedCalories
-          : Math.round(enteredCalories),
     },
     error: null,
   };

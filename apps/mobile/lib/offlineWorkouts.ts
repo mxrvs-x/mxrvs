@@ -1,3 +1,5 @@
+import { mobileAssistantEndpoint } from "@/lib/assistantEndpoint";
+import { requestSessionCalories, workoutVolumeKg } from "@/lib/sessionEnergy";
 import { isOnline } from "@/lib/offlineCardio";
 import { getOfflineUserId, resolveOfflineUserId } from "@/lib/offlineUser";
 import { supabase } from "@/lib/supabase";
@@ -32,6 +34,7 @@ export type OfflineWorkout = {
   workout_type: WorkoutType;
   notes: string | null;
   duration_minutes: number;
+  duration_seconds?: number;
   recovery_energy?: number | null;
   recovery_sleep_quality?: number | null;
   recovery_soreness?: number | null;
@@ -49,6 +52,7 @@ const CACHED_EXERCISES_KEY = "cached_workout_exercises";
 type SyncResult = { synced: number; remaining: number };
 
 let syncPromise: Promise<SyncResult> | null = null;
+let queueUpdate = Promise.resolve();
 
 async function getAllOfflineWorkouts() {
   const raw = await AsyncStorage.getItem(OFFLINE_WORKOUTS_KEY);
@@ -81,58 +85,43 @@ export async function cacheWorkoutSets(sets: any[]) {
   await AsyncStorage.setItem(CACHED_WORKOUT_SETS_KEY, JSON.stringify(sets));
 }
 
-async function setOfflineWorkouts(workouts: OfflineWorkout[]) {
-  await AsyncStorage.setItem(OFFLINE_WORKOUTS_KEY, JSON.stringify(workouts));
+function updateOfflineWorkouts(change: (workouts: OfflineWorkout[]) => OfflineWorkout[]) {
+  const update = queueUpdate.then(async () => {
+    const workouts = change(await getAllOfflineWorkouts());
+    await AsyncStorage.setItem(OFFLINE_WORKOUTS_KEY, JSON.stringify(workouts));
+  });
+  queueUpdate = update.catch(() => {});
+  return update;
 }
 
-function areSamePendingWorkoutSet(
-  a: OfflineWorkoutSet,
-  b: OfflineWorkoutSet,
-) {
-  return (
-    a.exercise_id === b.exercise_id &&
-    a.set_number === b.set_number &&
-    a.reps === b.reps &&
-    a.weight_kg === b.weight_kg &&
-    (a.rest_seconds ?? null) === (b.rest_seconds ?? null)
-  );
+function differentWorkout(first: OfflineWorkout, second: OfflineWorkout) {
+  return first.user_id !== second.user_id || first.temp_id !== second.temp_id;
 }
 
-function isSamePendingWorkout(a: OfflineWorkout, b: OfflineWorkout) {
-  return (
-    a.temp_id === b.temp_id ||
-    (a.user_id === b.user_id &&
-      a.workout_date === b.workout_date &&
-      a.workout_type === b.workout_type &&
-      a.duration_minutes === b.duration_minutes &&
-      (a.recovery_energy ?? null) === (b.recovery_energy ?? null) &&
-      (a.recovery_sleep_quality ?? null) ===
-        (b.recovery_sleep_quality ?? null) &&
-      (a.recovery_soreness ?? null) === (b.recovery_soreness ?? null) &&
-      (a.recovery_motivation ?? null) ===
-        (b.recovery_motivation ?? null) &&
-      (a.recovery_stress ?? null) === (b.recovery_stress ?? null) &&
-      (a.notes ?? null) === (b.notes ?? null) &&
-      a.sets.length === b.sets.length &&
-      a.sets.every((set, index) =>
-        areSamePendingWorkoutSet(set, b.sets[index]),
-      ))
-  );
-}
-
-export async function saveOfflineWorkout(workout: OfflineWorkout) {
-  const existing = await getAllOfflineWorkouts();
-  await setOfflineWorkouts([
+export function saveOfflineWorkout(workout: OfflineWorkout) {
+  return updateOfflineWorkouts((existing) => [
     workout,
-    ...existing.filter((item) => !isSamePendingWorkout(item, workout)),
+    ...existing.filter((item) => differentWorkout(item, workout)),
   ]);
 }
 
-export async function removeOfflineWorkout(tempId: string) {
-  const existing = await getAllOfflineWorkouts();
-  await setOfflineWorkouts(
-    existing.filter((workout) => workout.temp_id !== tempId),
-  );
+export async function syncOfflineWorkout(workout: OfflineWorkout, onCalories?: (value: number | null) => void) {
+  const { sets, duration_seconds, ...entry } = workout;
+  const calories = sets.length && entry.workout_type !== "rest"
+    ? await requestSessionCalories(supabase, mobileAssistantEndpoint(), entry.user_id, {
+      kind: "workout", date: entry.workout_date, durationSeconds: duration_seconds ?? entry.duration_minutes * 60,
+      volumeKg: workoutVolumeKg(sets),
+    }) : null;
+  try {
+    const { error } = await supabase.rpc("sync_workout", { p_workout: { ...entry, calories_burned: calories }, p_sets: sets });
+    if (error) throw error;
+    await updateOfflineWorkouts((existing) => existing.filter((item) => differentWorkout(item, workout)));
+    onCalories?.(calories);
+    return true;
+  } catch (error) {
+    console.log("Offline workout sync error:", error);
+    return false;
+  }
 }
 
 export async function cacheWorkoutExercises(exercises: CachedExercise[]) {
@@ -194,51 +183,7 @@ async function runOfflineWorkoutSync(): Promise<SyncResult> {
   let synced = 0;
 
   for (const workout of workouts) {
-    const { temp_id, sets, ...payload } = workout;
-
-    const { data: existing, error: existingError } = await supabase
-      .from("workouts")
-      .select("id")
-      .eq("user_id", workout.user_id)
-      .eq("workout_date", workout.workout_date)
-      .limit(1);
-
-    if (!existingError && existing && existing.length > 0) {
-      await removeOfflineWorkout(temp_id);
-      continue;
-    }
-
-    const { data, error } = await supabase
-      .from("workouts")
-      .insert(payload)
-      .select("id")
-      .single();
-
-    if (error || !data) {
-      console.log("Offline workout sync error:", error);
-      continue;
-    }
-
-    const rows = sets.map((set) => ({
-      user_id: workout.user_id,
-      workout_id: data.id,
-      exercise_id: set.exercise_id,
-      set_number: set.set_number,
-      reps: set.reps,
-      weight_kg: set.weight_kg,
-      rest_seconds: set.rest_seconds,
-    }));
-
-    const { error: setsError } = await supabase.from("workout_sets").insert(rows);
-
-    if (setsError) {
-      console.log("Offline workout sets sync error:", setsError);
-      await supabase.from("workouts").delete().eq("id", data.id);
-      continue;
-    }
-
-    await removeOfflineWorkout(temp_id);
-    synced++;
+    if (await syncOfflineWorkout(workout)) synced++;
   }
 
   const remaining = await getOfflineWorkouts();
@@ -264,6 +209,7 @@ export async function createOfflineWorkout({
   workout_type,
   notes,
   duration_minutes,
+  duration_seconds,
   recovery,
   sets,
 }: {
@@ -271,6 +217,7 @@ export async function createOfflineWorkout({
   workout_type: WorkoutType;
   notes: string | null;
   duration_minutes: number;
+  duration_seconds?: number;
   recovery: RecoveryCheckIn;
   sets: OfflineWorkoutSet[];
 }) {
@@ -281,12 +228,13 @@ export async function createOfflineWorkout({
   }
 
   const workout: OfflineWorkout = {
-    temp_id: `offline_workout_${workout_date}_${Date.now()}`,
+    temp_id: `offline_workout_${workout_date}_${Date.now()}_${Math.random().toString(36).slice(2)}`,
     user_id: userId,
     workout_date,
     workout_type,
     notes,
     duration_minutes,
+    duration_seconds,
     ...recovery,
     created_at: new Date().toISOString(),
     sets,

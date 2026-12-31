@@ -2,6 +2,7 @@
 
 import { Check, Minus, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useWebAccountId } from "@/lib/webAccount";
 import ReportTabs from "@/app/components/ReportTabs";
 import RecordsTable from "@/app/components/RecordsTable";
 import Pagination from "@/app/components/Pagination";
@@ -25,6 +26,7 @@ import { appAlert, appConfirm, appToast } from "@/lib/sweetAlert";
 const PAGE_SIZE = 10;
 
 export default function CreatinePage() {
+  const userId = useWebAccountId();
   const today = useMemo(() => toDateKey(), []);
   const [logs, setLogs] = useLocalState<CreatineLog[]>("mxrvs-web-creatine", emptyCreatine);
   const [selectedDate, setSelectedDate] = useState(today);
@@ -36,7 +38,7 @@ export default function CreatinePage() {
   useEffect(() => {
     let active = true;
 
-    loadWebCreatine().then((data) => {
+    loadWebCreatine(userId).then((data) => {
       if (!active) return;
       if (!data) {
         void appAlert(
@@ -53,7 +55,7 @@ export default function CreatinePage() {
     return () => {
       active = false;
     };
-  }, [setLogs]);
+  }, [setLogs, userId]);
 
   const activeDates = useMemo(() => {
     return logs.reduce<Record<string, CreatineLog>>((acc, log) => {
@@ -88,7 +90,7 @@ export default function CreatinePage() {
 
       if (!confirmed) return;
 
-      const deleted = await deleteWebCreatine(selectedDate);
+      const deleted = await deleteWebCreatine(selectedDate, userId);
       if (!deleted) {
         await appAlert(
           "Remove Failed",
@@ -103,7 +105,7 @@ export default function CreatinePage() {
       return;
     }
 
-    const savedLog = await logWebCreatine(selectedDate);
+    const savedLog = await logWebCreatine(selectedDate, userId);
     if (!savedLog) {
       await appAlert(
         "Log Failed",
