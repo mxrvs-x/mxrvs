@@ -24,7 +24,7 @@ class StepCounterService : Service(), SensorEventListener {
   private var stepSensor: Sensor? = null
   private var motionSensor: Sensor? = null
   private val detector = LightStepDetector()
-  private lateinit var lightSteps: DailyLightSteps
+  private val lightSteps = DailyLightSteps()
   private var ownerRevision = StepTrackerStore.ownerRevision
 
   override fun onCreate() {
@@ -34,7 +34,6 @@ class StepCounterService : Service(), SensorEventListener {
       sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
         ?: sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
     motionSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-    lightSteps = DailyLightSteps(stepSensor != null)
     createNotificationChannel()
   }
 
@@ -100,7 +99,9 @@ class StepCounterService : Service(), SensorEventListener {
     // can still match motion detections from the same interval.
     lightSteps.flush(sensorTimeMs) { timeMs ->
       val wallTimeMs = now - (elapsedMs - timeMs).coerceAtLeast(0)
-      added += StepTrackerStore.recordDetectedSteps(this, 1, wallTimeMs)
+      if (StepTrackerStore.lightStepActivityEvidence.confirmsWalking(wallTimeMs)) {
+        added += StepTrackerStore.recordDetectedSteps(this, 1, wallTimeMs)
+      }
     }
     if (added <= 0) return
 

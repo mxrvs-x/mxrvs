@@ -13,6 +13,7 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 internal object StepTrackerStore {
+  val lightStepActivityEvidence = LightStepActivityEvidence()
   @Volatile
   var ownerRevision = 0
     private set
@@ -95,6 +96,7 @@ internal object StepTrackerStore {
       .remove(KEY_WEIGHT_KG)
       .remove(KEY_HEIGHT_CM)
       .commit()
+    lightStepActivityEvidence.reset()
     ownerRevision++
   }
 
@@ -226,6 +228,7 @@ internal object StepTrackerStore {
       sampledAt <= storage.getLong(KEY_VEHICLE_UPDATED_AT, 0L)) return
 
     storage.edit().putLong(KEY_ACTIVITY_SAMPLE_AT, sampledAt).apply()
+    lightStepActivityEvidence.record(sampledAt, walking && !vehicle)
     if (vehicle) {
       setInVehicle(context, true, sampledAt)
     } else if (walking && isInVehicle(context, sampledAt)) {
