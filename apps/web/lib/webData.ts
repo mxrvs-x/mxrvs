@@ -1,6 +1,13 @@
 "use client";
 
+import { requestSessionCalories, workoutVolumeKg } from "../../mobile/lib/sessionEnergy";
+import type { ParsedManualCardioEntry } from "../../mobile/lib/manualCardio";
 import { supabase, supabaseConfigError } from "./supabase";
+import { readLatestLoggedWeightKg, saveFitnessBodyStats } from "../../mobile/lib/personalFitnessData";
+import { toLocalDateKey } from "../../mobile/lib/dates";
+import { normalizeTracking, type SetTrackingConfig } from "../../mobile/lib/workoutSetTracking";
+import { updateTrackedWorkoutSet, updateWorkoutExerciseTracking, type SavedSetValues } from "../../mobile/lib/workoutSetData";
+import { weighInValues, WEIGH_IN_COLUMNS } from "../../mobile/lib/weighIn";
 import type {
   BodyWeightLog,
   CardioSession,
@@ -94,53 +101,69 @@ export async function signOutWeb() {
   await supabase.auth.signOut();
 }
 
+async function readAllRows<T>(
+  fetchPage: (start: number, end: number) => PromiseLike<{ data: T[] | null; error: unknown }>,
+) {
+  const rows: T[] = [];
+  const pageSize = 500;
+  for (;;) {
+    const { data, error } = await fetchPage(rows.length, rows.length + pageSize - 1);
+    if (error || !data) return null;
+    if (data.length === 0) return rows;
+    rows.push(...data);
+  }
+}
+
+function readAllExercises(userId: string) {
+  return readAllRows((start, end) => supabase
+    .from("exercises")
+    .select("id, name, muscle_group, is_compound, tracking")
+    .eq("user_id", userId)
+    .order("muscle_group", { ascending: true })
+    .order("name", { ascending: true })
+    .order("id")
+    .range(start, end));
+}
+
+export async function loadWebExercises() {
+  const user = await getWebUser();
+  if (!user) return null;
+  const rows = await readAllExercises(user.id);
+  return rows ? dedupeWebExercises(rows as Exercise[]) : null;
+}
+
 export async function loadWebWorkouts() {
   const user = await getWebUser();
   if (!user) return null;
 
-  const [{ data: exercises }, { data: workouts, error: workoutError }] =
-    await Promise.all([
-      supabase
-        .from("exercises")
-        .select("id, name, muscle_group, is_compound")
-        .eq("user_id", user.id)
-        .order("muscle_group", { ascending: true })
-        .order("name", { ascending: true }),
-      supabase
-        .from("workouts")
-        .select("id, workout_date, workout_type, notes, duration_minutes, recovery_energy, recovery_sleep_quality, recovery_soreness, recovery_motivation, recovery_stress, created_at")
-        .eq("user_id", user.id)
-        .order("workout_date", { ascending: false })
-        .order("created_at", { ascending: false }),
-    ]);
+  const [exercises, workouts, sets] = await Promise.all([
+    readAllExercises(user.id),
+    readAllRows((start, end) => supabase
+      .from("workouts")
+      .select("id, workout_date, workout_type, notes, duration_minutes, calories_burned, recovery_energy, recovery_sleep_quality, recovery_soreness, recovery_motivation, recovery_stress, created_at")
+      .eq("user_id", user.id)
+      .order("workout_date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .order("id")
+      .range(start, end)),
+    readAllRows((start, end) => supabase
+      .from("workout_sets")
+      .select("id, workout_id, exercise_id, set_number, reps, weight_kg, rest_seconds, set_tracking")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: true })
+      .order("id")
+      .range(start, end)),
+  ]);
 
-  if (workoutError) return null;
-
-  const workoutRows = (workouts || []) as Array<Omit<Workout, "sets">>;
-  const workoutIds = workoutRows.map((workout) => workout.id);
-  const exerciseRows = dedupeWebExercises((exercises || []) as Exercise[]);
-  const exerciseMap = new Map(exerciseRows.map((exercise) => [exercise.id, exercise]));
-
-  const setRows: DbWorkoutSet[] = [];
-  if (workoutIds.length > 0) {
-    const pageSize = 500;
-    for (let from = 0; ; from += pageSize) {
-      const { data, error: setsError } = await supabase
-        .from("workout_sets")
-        .select("id, workout_id, exercise_id, set_number, reps, weight_kg, rest_seconds")
-        .eq("user_id", user.id)
-        .order("created_at", { ascending: true })
-        .range(from, from + pageSize - 1);
-
-      if (setsError) {
-        console.error("Load web workout sets error:", setsError);
-        return null;
-      }
-
-      const pageRows = (data || []) as DbWorkoutSet[];
-      setRows.push(...pageRows);
-      if (pageRows.length < pageSize) break;
-    }
+  if (!exercises || !workouts || !sets) return null;
+  const workoutRows = workouts as Array<Omit<Workout, "sets">>;
+  const exerciseRows = dedupeWebExercises(exercises as Exercise[]);
+  const exerciseMap = new Map(exercises.map((exercise) => [exercise.id, exercise]));
+  const setsByWorkout = new Map<string, DbWorkoutSet[]>();
+  for (const set of sets as DbWorkoutSet[]) {
+    const group = setsByWorkout.get(set.workout_id);
+    if (group) group.push(set);
+    else setsByWorkout.set(set.workout_id, [set]);
   }
 
   const mappedWorkouts: Workout[] = workoutRows.map((workout) => ({
@@ -148,8 +171,7 @@ export async function loadWebWorkouts() {
     workout_type: workout.workout_type as WorkoutType,
     notes: workout.notes || "",
     duration_minutes: workout.duration_minutes || 0,
-    sets: setRows
-      .filter((set) => set.workout_id === workout.id)
+    sets: (setsByWorkout.get(workout.id) ?? [])
       .sort((a, b) => a.exercise_id.localeCompare(b.exercise_id) || a.set_number - b.set_number)
       .map((set) => ({
         id: set.id,
@@ -159,6 +181,7 @@ export async function loadWebWorkouts() {
         reps: Number(set.reps) || 0,
         weight_kg: Number(set.weight_kg) || 0,
         rest_seconds: Number(set.rest_seconds) || 0,
+        set_tracking: set.set_tracking,
       })),
   }));
 
@@ -176,13 +199,13 @@ export async function loadWebWorkoutDetails(workoutId: string) {
     await Promise.all([
       supabase
         .from("workouts")
-        .select("id, workout_date, workout_type, notes, duration_minutes, recovery_energy, recovery_sleep_quality, recovery_soreness, recovery_motivation, recovery_stress, created_at")
+        .select("id, workout_date, workout_type, notes, duration_minutes, calories_burned, recovery_energy, recovery_sleep_quality, recovery_soreness, recovery_motivation, recovery_stress, created_at")
         .eq("id", workoutId)
         .eq("user_id", user.id)
         .maybeSingle(),
       supabase
         .from("workout_sets")
-        .select("id, workout_id, exercise_id, set_number, reps, weight_kg, rest_seconds")
+        .select("id, workout_id, exercise_id, set_number, reps, weight_kg, rest_seconds, set_tracking")
         .eq("workout_id", workoutId)
         .eq("user_id", user.id)
         .order("exercise_id", { ascending: true })
@@ -233,6 +256,7 @@ export async function loadWebWorkoutDetails(workoutId: string) {
       reps: Number(set.reps) || 0,
       weight_kg: Number(set.weight_kg) || 0,
       rest_seconds: Number(set.rest_seconds) || 0,
+      set_tracking: set.set_tracking,
     })),
   } satisfies Workout;
 }
@@ -242,6 +266,7 @@ export async function saveWebExercise(form: {
   name: string;
   muscle_group: MuscleGroup;
   is_compound: boolean;
+  tracking?: SetTrackingConfig | null;
 }) {
   const user = await getWebUser();
   if (!user) return null;
@@ -252,6 +277,7 @@ export async function saveWebExercise(form: {
     muscle_group: form.muscle_group,
     movement_type: null,
     is_compound: form.is_compound,
+    tracking: normalizeTracking(form.tracking),
   };
 
   const query = form.id
@@ -260,11 +286,11 @@ export async function saveWebExercise(form: {
         .update(payload)
         .eq("id", form.id)
         .eq("user_id", user.id)
-        .select("id, name, muscle_group, is_compound")
+        .select("id, name, muscle_group, is_compound, tracking")
     : supabase
         .from("exercises")
         .insert(payload)
-        .select("id, name, muscle_group, is_compound");
+        .select("id, name, muscle_group, is_compound, tracking");
 
   const { data, error } = await query.single();
   if (error || !data) return null;
@@ -288,10 +314,14 @@ export async function deleteWebExercise(exerciseId: string) {
   return !error;
 }
 
-export async function saveWebWorkout(workout: Workout) {
+export async function saveWebWorkout(workout: Workout, userId: string, durationSeconds = workout.duration_minutes * 60) {
   const user = await getWebUser();
-  if (!user) return null;
+  if (user?.id !== userId) return null;
 
+  const calories = workout.sets.length && workout.workout_type !== "rest"
+    ? await requestSessionCalories(supabase, "/api/assistant", user.id, {
+      kind: "workout", date: workout.workout_date, durationSeconds, volumeKg: workoutVolumeKg(workout.sets),
+    }) : null;
   const { data, error } = await supabase
     .from("workouts")
     .insert({
@@ -300,13 +330,14 @@ export async function saveWebWorkout(workout: Workout) {
       workout_type: workout.workout_type,
       notes: workout.notes.trim() || null,
       duration_minutes: workout.duration_minutes,
+      calories_burned: calories,
       recovery_energy: workout.recovery_energy,
       recovery_sleep_quality: workout.recovery_sleep_quality,
       recovery_soreness: workout.recovery_soreness,
       recovery_motivation: workout.recovery_motivation,
       recovery_stress: workout.recovery_stress,
     })
-    .select("id, workout_date, workout_type, notes, duration_minutes, recovery_energy, recovery_sleep_quality, recovery_soreness, recovery_motivation, recovery_stress, created_at")
+    .select("id, workout_date, workout_type, notes, duration_minutes, calories_burned, recovery_energy, recovery_sleep_quality, recovery_soreness, recovery_motivation, recovery_stress, created_at")
     .single();
 
   if (error || !data) return null;
@@ -319,6 +350,7 @@ export async function saveWebWorkout(workout: Workout) {
     reps: set.reps,
     weight_kg: set.weight_kg,
     rest_seconds: set.rest_seconds || null,
+    set_tracking: set.set_tracking ?? null,
   }));
 
   if (setRows.length > 0) {
@@ -334,7 +366,21 @@ export async function saveWebWorkout(workout: Workout) {
     id: data.id,
     created_at: data.created_at,
     notes: data.notes || "",
+    calories_burned: data.calories_burned,
   };
+}
+
+export function loadWebWorkoutBodyWeight(userId: string, signal: AbortSignal) {
+  return readLatestLoggedWeightKg(supabase, userId, toLocalDateKey(), signal);
+}
+
+export async function saveWebTrackedSet(workoutId: string, setId: string, values: SavedSetValues) {
+  const user = await getWebUser();
+  return user ? updateTrackedWorkoutSet(supabase, user.id, workoutId, setId, values) : false;
+}
+
+export function saveWebExerciseTracking(userId: string, exerciseId: string, tracking: SetTrackingConfig) {
+  return updateWorkoutExerciseTracking(supabase, userId, exerciseId, tracking);
 }
 
 export async function deleteWebWorkout(workoutId: string) {
@@ -350,26 +396,58 @@ export async function deleteWebWorkout(workoutId: string) {
   return !error;
 }
 
-export async function loadWebCardio() {
+const cardioColumns = "id, cardio_type, cardio_source, session_date, distance_km, duration_seconds, calories_burned, steps, notes";
+
+function mapWebCardio(session: CardioSession) {
+  return {
+    ...session,
+    distance_km: Number(session.distance_km) || 0,
+    duration_seconds: Number(session.duration_seconds) || 0,
+    calories_burned: session.calories_burned == null ? null : Number(session.calories_burned),
+    steps: Number(session.steps) || 0,
+    notes: session.notes || "",
+  };
+}
+
+export async function saveWebCardio(entry: ParsedManualCardioEntry, userId: string) {
+  const user = await getWebUser();
+  if (user?.id !== userId) return null;
+  const calories = await requestSessionCalories(supabase, "/api/assistant", user.id, {
+    kind: entry.cardioType, date: entry.sessionDate, durationSeconds: entry.durationSeconds, distanceKm: entry.distanceKm,
+  });
+  const { data, error } = await supabase.from("cardio_sessions").insert({
+    user_id: user.id, session_date: entry.sessionDate, cardio_type: entry.cardioType, cardio_source: "manual",
+    distance_km: entry.distanceKm, duration_seconds: entry.durationSeconds, steps: entry.steps,
+    calories_burned: calories,
+  }).select(cardioColumns).single();
+  return error || !data ? null : mapWebCardio(data as CardioSession);
+}
+
+export async function loadWebCardio(expectedUserId: string) {
+  const user = await getWebUser();
+  if (user?.id !== expectedUserId) return null;
+
+  const sessions = await readAllRows((start, end) => supabase
+    .from("cardio_sessions")
+    .select(cardioColumns)
+    .eq("user_id", user.id)
+    .order("session_date", { ascending: false })
+    .order("created_at", { ascending: false })
+    .order("id")
+    .range(start, end));
+
+  return (sessions as CardioSession[] | null)?.map(mapWebCardio) ?? null;
+}
+
+export async function loadWebCardioDetails(sessionId: string) {
   const user = await getWebUser();
   if (!user) return null;
 
-  const { data, error } = await supabase
-    .from("cardio_sessions")
-    .select("id, cardio_type, cardio_source, session_date, distance_km, duration_seconds, calories_burned, steps, notes")
+  const { data, error } = await supabase.from("cardio_sessions").select(cardioColumns)
     .eq("user_id", user.id)
-    .order("session_date", { ascending: false })
-    .order("created_at", { ascending: false });
-
-  if (error) return null;
-  return (data || []).map((session) => ({
-    ...(session as CardioSession),
-    distance_km: Number(session.distance_km) || 0,
-    duration_seconds: Number(session.duration_seconds) || 0,
-    calories_burned: Number(session.calories_burned) || 0,
-    steps: Number(session.steps) || 0,
-    notes: session.notes || "",
-  }));
+    .eq("id", sessionId)
+    .maybeSingle();
+  return error || !data ? null : mapWebCardio(data as CardioSession);
 }
 
 export async function deleteWebCardioSession(sessionId: string) {
@@ -385,20 +463,21 @@ export async function deleteWebCardioSession(sessionId: string) {
   return !error;
 }
 
-export async function loadWebCreatine() {
+export async function loadWebCreatine(userId: string) {
   const user = await getWebUser();
-  if (!user) return null;
+  if (user?.id !== userId) return null;
 
-  const { data, error } = await supabase
+  const logs = await readAllRows((start, end) => supabase
     .from("creatine_logs")
     .select("id, date, grams, logged_at")
     .eq("user_id", user.id)
     .order("date", { ascending: false })
-    .order("logged_at", { ascending: false });
+    .order("logged_at", { ascending: false })
+    .order("id")
+    .range(start, end));
 
-  if (error) return null;
-
-  return (data || []).map((log) => ({
+  if (!logs) return null;
+  return logs.map((log) => ({
     id: log.id,
     date: log.date,
     grams: Number(log.grams) || 5,
@@ -406,9 +485,9 @@ export async function loadWebCreatine() {
   })) as CreatineLog[];
 }
 
-export async function logWebCreatine(date: string) {
+export async function logWebCreatine(date: string, userId: string) {
   const user = await getWebUser();
-  if (!user) return null;
+  if (user?.id !== userId) return null;
 
   const payload = {
     user_id: user.id,
@@ -434,9 +513,9 @@ export async function logWebCreatine(date: string) {
   } as CreatineLog;
 }
 
-export async function deleteWebCreatine(date: string) {
+export async function deleteWebCreatine(date: string, userId: string) {
   const user = await getWebUser();
-  if (!user) return false;
+  if (user?.id !== userId) return false;
 
   const { error } = await supabase
     .from("creatine_logs")
@@ -447,26 +526,31 @@ export async function deleteWebCreatine(date: string) {
   return !error;
 }
 
-export async function loadWebProfile(fallback: ProfileState) {
-  const user = await getWebUser();
-  if (!user) return null;
+const weightColumns = `id,date,logged_at,weight_kg,body_fat_percent,${WEIGH_IN_COLUMNS}`;
 
-  const [{ data: stats }, { data: logs }] = await Promise.all([
+export async function loadWebProfile(fallback: ProfileState, userId: string) {
+  const user = await getWebUser();
+  if (user?.id !== userId) return null;
+
+  const [{ data: stats, error: statsError }, logs] = await Promise.all([
     supabase
       .from("body_stats")
       .select("id, height_cm")
       .eq("user_id", user.id)
-      .order("created_at", { ascending: false })
+      .order("created_at", { ascending: false, nullsFirst: false })
+      .order("id", { ascending: false })
       .limit(1)
       .maybeSingle(),
-    supabase
+    readAllRows((start, end) => supabase
       .from("body_weight_logs")
-      .select("id, date, logged_at, weight_kg, body_fat_percent")
+      .select(weightColumns)
       .eq("user_id", user.id)
       .order("logged_at", { ascending: false })
       .order("created_at", { ascending: false, nullsFirst: false })
-      .order("id", { ascending: false }),
+      .order("id", { ascending: false })
+      .range(start, end)),
   ]);
+  if (statsError || !logs) return null;
 
   return {
     email: user.email || fallback.email,
@@ -474,7 +558,7 @@ export async function loadWebProfile(fallback: ProfileState) {
       String(user.user_metadata?.display_name || user.user_metadata?.full_name || "") ||
       fallback.display_name,
     height_cm: ((stats as BodyStats | null)?.height_cm ?? fallback.height_cm) || null,
-    weightLogs: ((logs || []) as BodyWeightLog[]).map((log) => ({
+    weightLogs: (logs as BodyWeightLog[]).map((log) => ({
       ...log,
       weight_kg: Number(log.weight_kg),
       body_fat_percent:
@@ -483,14 +567,13 @@ export async function loadWebProfile(fallback: ProfileState) {
   } satisfies ProfileState;
 }
 
-export async function saveWebWeightLog(log: Omit<BodyWeightLog, "id">, id?: string) {
+export async function saveWebWeightLog(userId: string, log: Omit<BodyWeightLog, "id">, id?: string) {
   const user = await getWebUser();
-  if (!user) return null;
+  if (user?.id !== userId) return null;
 
-  const columns = "id, date, logged_at, weight_kg, body_fat_percent";
-  const values = { weight_kg: log.weight_kg, body_fat_percent: log.body_fat_percent };
+  const values = { weight_kg: log.weight_kg, body_fat_percent: log.body_fat_percent, ...weighInValues(log) };
   const table = supabase.from("body_weight_logs");
-  const findExisting = () => table.select(columns).eq("user_id", user.id).eq("date", log.date)
+  const findExisting = () => table.select(weightColumns).eq("user_id", user.id).eq("date", log.date)
     .order("logged_at", { ascending: false }).order("created_at", { ascending: false, nullsFirst: false })
     .order("id", { ascending: false }).limit(1).maybeSingle();
   if (!id) {
@@ -499,8 +582,8 @@ export async function saveWebWeightLog(log: Omit<BodyWeightLog, "id">, id?: stri
     if (existing.data) return { existing: existing.data as BodyWeightLog };
   }
   const query = id ? table.update(values).eq("user_id", user.id).eq("id", id)
-    : table.insert({ ...log, user_id: user.id });
-  const { data, error } = await query.select(columns).single();
+    : table.insert({ date: log.date, logged_at: log.logged_at, ...values, user_id: user.id });
+  const { data, error } = await query.select(weightColumns).single();
 
   if (!id && error?.code === "23505") {
     const { data: existing } = await findExisting();
@@ -510,35 +593,10 @@ export async function saveWebWeightLog(log: Omit<BodyWeightLog, "id">, id?: stri
   return { saved: data as BodyWeightLog };
 }
 
-export async function saveWebHeight(heightCm: number) {
-  const user = await getWebUser();
-  if (!user) return null;
-
-  const { data: existing } = await supabase
-    .from("body_stats")
-    .select("id")
-    .eq("user_id", user.id)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  const payload = {
-    user_id: user.id,
-    height_cm: heightCm,
-    updated_at: new Date().toISOString(),
-  };
-
-  const query =
-    existing
-      ? supabase
-          .from("body_stats")
-          .update(payload)
-          .eq("id", (existing as { id: string } | null)?.id)
-          .select("height_cm")
-      : supabase.from("body_stats").insert(payload).select("height_cm");
-
-  const { data, error } = await query.single();
-  if (error || !data) return null;
-
-  return Number(data.height_cm);
+export async function saveWebHeight(heightCm: number, userId: string) {
+  try {
+    return (await saveFitnessBodyStats(supabase, userId, { height: heightCm })).height_cm;
+  } catch {
+    return null;
+  }
 }

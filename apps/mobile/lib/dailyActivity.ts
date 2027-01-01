@@ -6,8 +6,9 @@ import {
 import {
   getNativeAndroidStepSnapshot,
   hasNativeAndroidActivityPermission,
-  hasNativeAndroidStepTracker,
+  hasOwnedNativeAndroidActivity,
   isNativeAndroidStepTrackerAvailable,
+  setNativeAndroidActivityOwner,
   setNativeAndroidBodyMetrics,
   startNativeAndroidStepTracker,
 } from "@/lib/androidStepTracker";
@@ -16,7 +17,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Pedometer } from "expo-sensors";
 import { PermissionsAndroid, Platform } from "react-native";
 
-const DAILY_ACTIVITY_KEY = "daily_pedometer_activity_v1";
+const activityStorageKey = (owner: string) => `daily_pedometer_activity_v2:${owner}`;
 
 export type DailyActivity = {
   date: string;
@@ -46,6 +47,25 @@ let nativeAndroidTrackerAvailable = false;
 let nativeAndroidTrackerRunning = false;
 let nativeAndroidTrackerFailed = false;
 let trackingGeneration = 0;
+let activityOwner: string | null | undefined;
+let ownerGeneration = 0;
+let nativeOwnerUpdate = Promise.resolve();
+
+export function getDailyActivityOwner() {
+  return activityOwner ?? null;
+}
+
+export function setDailyActivityOwner(owner: string | null) {
+  if (activityOwner === owner) return nativeOwnerUpdate;
+  activityOwner = owner;
+  ownerGeneration++;
+  void stopDailyActivityTracking();
+  nativeAndroidTrackerRunning = false;
+  snapshot = emptySnapshot();
+  listeners.forEach((listener) => listener());
+  nativeOwnerUpdate = nativeOwnerUpdate.catch(() => {}).then(() => setNativeAndroidActivityOwner(owner));
+  return nativeOwnerUpdate;
+}
 
 function dateKey(date = new Date()) {
   const year = date.getFullYear();
@@ -78,8 +98,8 @@ function emptySnapshot(): DailyActivity {
   };
 }
 
-async function loadStoredSteps() {
-  const raw = await AsyncStorage.getItem(DAILY_ACTIVITY_KEY);
+async function loadStoredSteps(owner: string) {
+  const raw = await AsyncStorage.getItem(activityStorageKey(owner));
   if (!raw) return null;
 
   try {
@@ -90,21 +110,23 @@ async function loadStoredSteps() {
   }
 }
 
-async function saveStoredSteps(steps: number) {
+async function saveStoredSteps(owner: string, steps: number) {
   const stored: StoredDailySteps = {
     date: dateKey(),
     steps: Math.max(0, Math.floor(steps)),
     updatedAt: new Date().toISOString(),
   };
-  await AsyncStorage.setItem(DAILY_ACTIVITY_KEY, JSON.stringify(stored));
+  await AsyncStorage.setItem(activityStorageKey(owner), JSON.stringify(stored));
 }
 
 async function buildSnapshot({
   steps,
   available,
   permissionGranted,
+  generation,
 }: {
   steps: number;
+  generation: number;
   available: boolean;
   permissionGranted: boolean;
 }) {
@@ -113,6 +135,7 @@ async function buildSnapshot({
     getCachedBodyStats(),
   ]);
 
+  if (generation !== ownerGeneration) return snapshot;
   const metrics = calculateActivityMetrics({
     steps,
     heightCm: Number(bodyStats?.height_cm),
@@ -153,10 +176,16 @@ export async function refreshDailyActivity({
 }: {
   syncBodyMetrics?: boolean;
 } = {}) {
+  const owner = activityOwner;
+  const generation = ownerGeneration;
+  if (!owner) return snapshot;
+  await nativeOwnerUpdate;
+  if (generation !== ownerGeneration) return snapshot;
+
   nativeAndroidTrackerAvailable =
     Platform.OS === "android" &&
     !nativeAndroidTrackerFailed &&
-    hasNativeAndroidStepTracker() &&
+    hasOwnedNativeAndroidActivity() &&
     (await isNativeAndroidStepTrackerAvailable());
   nativeAndroidTrackerRunning = false;
   const available = nativeAndroidTrackerAvailable
@@ -167,7 +196,7 @@ export async function refreshDailyActivity({
     : Boolean(
         (await Pedometer.getPermissionsAsync().catch(() => null))?.granted,
       );
-  const stored = await loadStoredSteps();
+  const stored = await loadStoredSteps(owner);
 
   // The Android widget cannot query Supabase itself. Refresh the latest
   // body_weight_logs row while JS is active, then copy it into native storage
@@ -178,6 +207,7 @@ export async function refreshDailyActivity({
       : getCachedLatestBodyWeightLog(),
     getCachedBodyStats(),
   ]);
+  if (generation !== ownerGeneration) return snapshot;
   const weight = Number(weightLog?.weight_kg);
   const height = Number(bodyStats?.height_cm);
 
@@ -193,6 +223,7 @@ export async function refreshDailyActivity({
       steps: stored?.steps ?? 0,
       available,
       permissionGranted,
+      generation,
     });
   }
 
@@ -203,10 +234,11 @@ export async function refreshDailyActivity({
       () => null,
     );
 
+    if (generation !== ownerGeneration) return snapshot;
     if (nativeSnapshot) {
       steps = nativeSnapshot.steps;
       nativeAndroidTrackerRunning = nativeSnapshot.trackingEnabled;
-      await saveStoredSteps(steps);
+      await saveStoredSteps(owner, steps);
     }
   } else if (Platform.OS === "ios") {
     const result = await Pedometer.getStepCountAsync(
@@ -214,19 +246,20 @@ export async function refreshDailyActivity({
       new Date(),
     ).catch(() => null);
 
+    if (generation !== ownerGeneration) return snapshot;
     if (result) {
       steps = result.steps;
-      await saveStoredSteps(steps);
+      await saveStoredSteps(owner, steps);
     }
   }
 
-  return buildSnapshot({ steps, available, permissionGranted });
+  return buildSnapshot({ steps, available, permissionGranted, generation });
 }
 
 export async function requestDailyActivityPermission() {
   const nativeAvailable =
     Platform.OS === "android" &&
-    hasNativeAndroidStepTracker() &&
+    hasOwnedNativeAndroidActivity() &&
     (await isNativeAndroidStepTrackerAvailable());
   const available =
     nativeAvailable || (await Pedometer.isAvailableAsync().catch(() => false));
@@ -252,6 +285,9 @@ export async function requestDailyActivityPermission() {
 }
 
 export async function startDailyActivityTracking() {
+  const owner = activityOwner;
+  if (!owner) return snapshot;
+  const ownerRevision = ownerGeneration;
   const generation = ++trackingGeneration;
   removePedometerSubscription();
 
@@ -294,7 +330,9 @@ export async function startDailyActivityTracking() {
 
     stepUpdatePromise = stepUpdatePromise
       .then(async () => {
-        const stored = await loadStoredSteps();
+        if (ownerRevision !== ownerGeneration) return;
+        const stored = await loadStoredSteps(owner);
+        if (ownerRevision !== ownerGeneration) return;
         const currentSnapshotSteps =
           snapshot.date === dateKey() ? snapshot.steps : 0;
         const nextSteps =
@@ -302,11 +340,12 @@ export async function startDailyActivityTracking() {
             ? Math.max(currentSnapshotSteps, (stored?.steps ?? 0) + delta)
             : (stored?.steps ?? 0) + delta;
 
-        await saveStoredSteps(nextSteps);
+        await saveStoredSteps(owner, nextSteps);
         await buildSnapshot({
           steps: nextSteps,
           available: true,
           permissionGranted: true,
+          generation: ownerRevision,
         });
       })
       .catch((error) => {

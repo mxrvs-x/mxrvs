@@ -18,6 +18,12 @@ jest.mock("@/lib/supabase", () => ({
   },
 }));
 
+jest.mock("@/lib/sessionEnergy", () => ({
+  ...jest.requireActual("@/lib/sessionEnergy"),
+  requestSessionCalories: jest.fn(),
+}));
+
+import { requestSessionCalories } from "../lib/sessionEnergy";
 import NetInfo from "@react-native-community/netinfo";
 import { supabase } from "../lib/supabase";
 import {
@@ -185,6 +191,15 @@ describe("offline cardio synchronization", () => {
     const { temp_id: _tempId, ...payload } = pending;
     expect(mockInsert).toHaveBeenCalledWith(payload);
     expect(await getOfflineCardioSessions()).toEqual([]);
+  });
+
+  it("estimates calories for a newly queued cardio session when it syncs", async () => {
+    jest.mocked(requestSessionCalories).mockResolvedValueOnce(327);
+    await saveOfflineCardioSession(offlineSession({ calories_burned: null }));
+    await expect(syncOfflineCardioSessions()).resolves.toEqual({ synced: 1, remaining: 0 });
+    expect(requestSessionCalories).toHaveBeenCalledWith(supabase, expect.any(String), "user-1",
+      { kind: "running", date: "2026-11-21", durationSeconds: 1800, distanceKm: 5 });
+    expect(mockInsert).toHaveBeenCalledWith(expect.objectContaining({ calories_burned: 327 }));
   });
 
   it("checks remote duplicate identity by created_at", async () => {

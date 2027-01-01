@@ -36,6 +36,7 @@ jest.mock("expo-notifications", () => ({
 }));
 
 jest.mock("expo-sensors", () => ({
+  Accelerometer: { isAvailableAsync: jest.fn() },
   Pedometer: {
     isAvailableAsync: jest.fn(),
     requestPermissionsAsync: jest.fn(),
@@ -60,7 +61,7 @@ import * as Location from "expo-location";
 import * as ImagePicker from "expo-image-picker";
 import * as MediaLibrary from "expo-media-library/legacy";
 import * as Notifications from "expo-notifications";
-import { Pedometer } from "expo-sensors";
+import { Accelerometer, Pedometer } from "expo-sensors";
 import { Alert, Linking, PermissionsAndroid } from "react-native";
 
 type Deferred<T> = {
@@ -240,6 +241,18 @@ describe("fitness permission requests", () => {
     });
     expect(mockActivityPermission).not.toHaveBeenCalled();
     expect(mockAlert).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows indoor motion tracking without GPS or a hardware pedometer", async () => {
+    mockNativeAvailable.mockResolvedValue(false);
+    mockPedometerAvailable.mockResolvedValue(false);
+    jest.mocked(Accelerometer.isAvailableAsync).mockResolvedValue(true);
+
+    await expect(requestFitnessPermissions({ indoorCardio: true })).resolves.toMatchObject({
+      locationGranted: false, activityGranted: true, pedometerAvailable: false, allGranted: true,
+    });
+    expect(mockLocationPermission).not.toHaveBeenCalled();
+    expect(mockStartDailyActivity).not.toHaveBeenCalled();
   });
 
   it("does not start daily tracking when activity permission is denied", async () => {

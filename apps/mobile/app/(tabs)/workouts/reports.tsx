@@ -13,6 +13,7 @@ import {
 } from "@/lib/offlineWorkouts";
 import { supabase } from "@/lib/supabase";
 import { AppTheme, useTheme } from "@/lib/theme";
+import { describeTrackingConvention, workoutSetDetails, type SetTracking } from "@/lib/workoutSetTracking";
 import { isWorkoutType, type WorkoutType } from "@/lib/workoutPlans";
 import {
   Stack,
@@ -53,6 +54,7 @@ type WorkoutSet = {
   set_number: number;
   reps: number;
   weight_kg: number;
+  set_tracking?: SetTracking | null;
 };
 
 type Exercise = {
@@ -76,6 +78,8 @@ type ExerciseReport = {
   exercise_id: string;
   exercise_name: string;
   muscle_group: string | null;
+  perDumbbell: boolean;
+  perSide: boolean;
   points: ExercisePoint[];
   bestWeight: number;
   bestWeightReps: number;
@@ -166,6 +170,7 @@ export default function WorkoutReportsScreen() {
         set_number: set.set_number,
         reps: set.reps,
         weight_kg: set.weight_kg,
+        set_tracking: set.set_tracking,
       })),
     );
     let offlineWorkoutRows = offlineWorkouts.map((workout) => ({
@@ -204,6 +209,7 @@ export default function WorkoutReportsScreen() {
         set_number: set.set_number,
         reps: set.reps,
         weight_kg: set.weight_kg,
+        set_tracking: set.set_tracking,
       })),
     );
     offlineWorkoutRows = offlineWorkouts.map((workout) => ({
@@ -247,7 +253,7 @@ export default function WorkoutReportsScreen() {
     for (let from = 0; ; from += setPageSize) {
       const response = await supabase
         .from("workout_sets")
-        .select("workout_id, exercise_id, set_number, reps, weight_kg")
+        .select("workout_id, exercise_id, set_number, reps, weight_kg, set_tracking")
         .eq("user_id", userId)
         .order("created_at", { ascending: true })
         .range(from, from + setPageSize - 1);
@@ -305,19 +311,22 @@ export default function WorkoutReportsScreen() {
     const workoutMap = new Map(workouts.map((workout) => [workout.id, workout]));
     const exerciseMap = new Map(exercises.map((exercise) => [exercise.id, exercise]));
     const grouped = new Map<string, Map<string, ExercisePoint>>();
-    const groupMeta = new Map<string, Exercise>();
+    const groupMeta = new Map<string, { exercise?: Exercise; convention: string; perDumbbell: boolean; perSide: boolean }>();
 
     sets.forEach((set) => {
       const workout = workoutMap.get(set.workout_id);
       if (!workout) return;
 
       const exercise = exerciseMap.get(set.exercise_id);
-      const groupKey = exercise
+      const details = workoutSetDetails(set);
+      const exerciseKey = exercise
         ? `${exercise.name.trim().toLowerCase()}|${exercise.muscle_group || ""}`
         : set.exercise_id;
+      const groupKey = `${exerciseKey}|${details.comparison}`;
 
-      if (exercise && !groupMeta.has(groupKey)) {
-        groupMeta.set(groupKey, exercise);
+      if (!groupMeta.has(groupKey)) {
+        groupMeta.set(groupKey, { exercise, convention: describeTrackingConvention(set),
+          perDumbbell: details.dumbbellKg !== null, perSide: details.left !== null });
       }
 
       if (!grouped.has(groupKey)) {
@@ -326,13 +335,13 @@ export default function WorkoutReportsScreen() {
 
       const exercisePoints = grouped.get(groupKey)!;
       const existing = exercisePoints.get(set.workout_id);
-      const reps = Number(set.reps || 0);
-      const weight = Number(set.weight_kg || 0);
-      const volume = reps * weight;
+      const reps = details.comparisonReps;
+      const weight = details.comparisonWeight;
+      const volume = details.volumeKg;
 
       if (existing) {
         existing.setCount += 1;
-        existing.totalReps += reps;
+        existing.totalReps += details.reps;
         if (
           weight > existing.topWeight ||
           (weight === existing.topWeight && reps > existing.topWeightReps)
@@ -349,7 +358,7 @@ export default function WorkoutReportsScreen() {
         date: workout.workout_date,
         workout_type: workout.workout_type,
         setCount: 1,
-        totalReps: reps,
+        totalReps: details.reps,
         topWeight: weight,
         topWeightReps: reps,
         totalVolume: volume,
@@ -358,7 +367,8 @@ export default function WorkoutReportsScreen() {
 
     const nextReports = Array.from(grouped.entries())
       .map(([exerciseKey, pointMap]) => {
-        const exercise = groupMeta.get(exerciseKey);
+        const meta = groupMeta.get(exerciseKey);
+        const exercise = meta?.exercise;
         const points = Array.from(pointMap.values()).sort((a, b) => {
           return a.date.localeCompare(b.date);
         });
@@ -370,7 +380,7 @@ export default function WorkoutReportsScreen() {
             weight_kg: point.topWeight,
             reps: point.topWeightReps,
           })),
-        ).weight!.point;
+        ).weight?.point ?? latest;
         const totalSets = points.reduce((sum, point) => sum + point.setCount, 0);
         const totalVolume = points.reduce(
           (sum, point) => sum + point.totalVolume,
@@ -379,8 +389,10 @@ export default function WorkoutReportsScreen() {
 
         return {
           exercise_id: exerciseKey,
-          exercise_name: exercise?.name || "Unknown Exercise",
+          exercise_name: `${exercise?.name || "Unknown Exercise"} · ${meta?.convention ?? "Legacy logging"}`,
           muscle_group: exercise?.muscle_group || null,
+          perDumbbell: meta?.perDumbbell ?? false,
+          perSide: meta?.perSide ?? false,
           points,
           bestWeight: weightRecord.topWeight,
           bestWeightReps: weightRecord.topWeightReps,
@@ -605,12 +617,12 @@ export default function WorkoutReportsScreen() {
                   label={selectedReport.bestWeight > 0 ? "Weight PR" : "Rep PR"}
                   value={
                     selectedReport.bestWeight > 0
-                      ? `${selectedReport.bestWeight} kg`
+                      ? `${selectedReport.bestWeight} kg${selectedReport.perDumbbell ? " per dumbbell" : ""}`
                       : `${selectedReport.bestWeightReps} reps`
                   }
                 />
                 <ReportStat
-                  label={selectedReport.bestWeight > 0 ? "Reps at PR" : "Exercise"}
+                  label={selectedReport.bestWeight > 0 ? selectedReport.perSide ? "Reps per side at PR" : "Reps at PR" : "Exercise"}
                   value={
                     selectedReport.bestWeight > 0
                       ? `${selectedReport.bestWeightReps}`

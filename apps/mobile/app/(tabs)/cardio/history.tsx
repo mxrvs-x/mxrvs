@@ -405,7 +405,7 @@ export default function CardioHistoryScreen() {
               <MiniStat
                 theme={theme}
                 label="Calories"
-                value={`${item.calories_burned || 0} kcal`}
+                value={item.calories_burned == null ? "—" : `${item.calories_burned} kcal`}
               />
             </View>
           </Pressable>

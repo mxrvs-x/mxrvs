@@ -1,24 +1,34 @@
 import { KeyboardFormInput as TextInput, KeyboardFormScrollView } from "@/components/KeyboardForm";
 import ThemedAlert from "@/components/ThemedAlert";
+import WorkoutTrackingFields from "@/components/WorkoutTrackingFields";
+import { toLocalDateKey } from "@/lib/dates";
+import { readLatestLoggedWeightKg } from "@/lib/personalFitnessData";
+import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/lib/theme";
+import { useSetBodyWeight } from "@/lib/useSetBodyWeight";
+import {
+  calculateWorkoutSet, convertSetEntry, describeWorkoutSet, emptySetEntry, formatTrainingNumber, normalizeTracking,
+  setEntryFromRecord, setRepLabel, setVolumeKg, setWeightLabel, type SetTracking, type SetTrackingConfig, type TrackedSet,
+} from "@/lib/workoutSetTracking";
 import { useEffect, useState } from "react";
 import { Keyboard, KeyboardAvoidingView, Modal, Pressable, Text, View } from "react-native";
 
 type Exercise = {
   id: string;
   name: string;
-  muscle_group: string | null;
-  movement_type: string | null;
-  is_compound: boolean;
+  muscle_group?: string | null;
+  is_compound?: boolean;
+  tracking?: SetTrackingConfig | null;
 };
 
-type CompletedSet = {
+export type CompletedSet = {
   exercise_id: string;
   exercise_name: string;
   set_number: number;
   reps: string;
   weight_kg: string;
   rest_seconds: string;
+  set_tracking: SetTracking;
 };
 
 type Props = {
@@ -31,6 +41,10 @@ type Props = {
   onClose: () => void;
   onCompleteSet: (set: CompletedSet) => void;
   onSkipRest: () => void;
+  initialSet?: TrackedSet & { rest_seconds?: number | string | null };
+  saving?: boolean;
+  saveError?: string;
+  onSaveTracking?: (config: SetTrackingConfig) => Promise<boolean>;
 };
 
 function formatRest(seconds: number) {
@@ -49,58 +63,97 @@ export default function ExerciseSessionModal({
   onClose,
   onCompleteSet,
   onSkipRest,
+  initialSet,
+  saving = false,
+  saveError,
+  onSaveTracking,
 }: Props) {
   const theme = useTheme();
 
   const [setNumber, setSetNumber] = useState(startingSetNumber);
-  const [reps, setReps] = useState("");
-  const [weightKg, setWeightKg] = useState("");
+  const [repDraft, setRepDraft] = useState(emptySetEntry);
+  const [tracking, setTracking] = useState(() => normalizeTracking(exercise?.tracking));
+  const [trackingVisible, setTrackingVisible] = useState(false);
+  const [trackingNotice, setTrackingNotice] = useState("");
+  const [savingTracking, setSavingTracking] = useState(false);
+  const { weight: weightKg, loading: loadingBodyWeight, message: bodyWeightMessage, editWeight, resetWeight, fillBodyWeight } =
+    useSetBodyWeight("", async (signal) => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) throw new Error("Sign in to look up your weight.");
+      return readLatestLoggedWeightKg(supabase, session.user.id, toLocalDateKey(), signal);
+    });
   const [restSeconds, setRestSeconds] = useState("90");
   const [validationMessage, setValidationMessage] = useState<string | null>(
     null,
   );
+  const weightActionStyle = {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+    borderRadius: theme.radius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surfaceAlt,
+  } as const;
 
   useEffect(() => {
+    resetWeight();
     if (!visible) return;
 
+    const initial = initialSet ? setEntryFromRecord(initialSet) : emptySetEntry;
     setSetNumber(startingSetNumber);
     Keyboard.dismiss();
-    setReps("");
-    setWeightKg("");
-    setRestSeconds("90");
+    setRepDraft(initial);
+    if (initialSet) editWeight(initial.weight);
+    setRestSeconds(initialSet ? String(initialSet.rest_seconds ?? "") : "90");
     setValidationMessage(null);
-  }, [visible, startingSetNumber]);
+  }, [visible, exercise?.id, startingSetNumber, initialSet, editWeight, resetWeight]);
+
+  useEffect(() => {
+    setTracking(normalizeTracking(initialSet?.set_tracking ?? exercise?.tracking));
+    setTrackingVisible(false);
+    setTrackingNotice("");
+  }, [visible, exercise, initialSet]);
+
+  const draft = { ...repDraft, weight: weightKg };
+  let preview;
+  try {
+    preview = calculateWorkoutSet(draft, tracking);
+  } catch {
+    preview = null;
+  }
 
   function completeSet() {
-    if (!exercise) return;
-
-    const numericReps = Number(reps);
-    const numericWeight = Number(weightKg);
-
-    if (!Number.isFinite(numericReps) || numericReps <= 0) {
-      setValidationMessage("Enter a valid number of reps greater than zero.");
+    if (!exercise || loadingBodyWeight || saving) return;
+    let calculated;
+    try {
+      calculated = calculateWorkoutSet(draft, tracking);
+    } catch (error) {
+      setValidationMessage((error as Error).message);
       return;
     }
 
-    if (!Number.isFinite(numericWeight) || numericWeight < 0 || !weightKg) {
-      setValidationMessage("Enter a valid weight. Use 0 for bodyweight sets.");
+    const rest = initialSet ? restSeconds.trim() : String(Number(restSeconds) || 90);
+    if (rest && (!Number.isInteger(Number(rest)) || Number(rest) < 0)) {
+      setValidationMessage("Enter a whole number of rest seconds.");
       return;
     }
-
-    const rest = Number(restSeconds) || 90;
 
     onCompleteSet({
       exercise_id: exercise.id,
       exercise_name: exercise.name,
       set_number: setNumber,
-      reps,
-      weight_kg: weightKg,
-      rest_seconds: String(rest),
+      reps: String(calculated.reps),
+      weight_kg: String(calculated.weight_kg),
+      rest_seconds: rest,
+      set_tracking: calculated.set_tracking,
     });
 
     Keyboard.dismiss();
-    setReps("");
-    setWeightKg("");
+    if (!initialSet) {
+      setRepDraft(emptySetEntry);
+      resetWeight();
+    }
   }
 
   if (!exercise) return null;
@@ -266,12 +319,48 @@ export default function ExerciseSessionModal({
                 </Text>
 
                 <Text style={{ color: theme.colors.textInverse, marginTop: 8 }}>
-                  Log reps and weight, then start rest.
+                  {initialSet ? "Update the recorded reps and load." : "Log reps and weight, then start rest."}
                 </Text>
               </View>
 
-              <View style={{ flexDirection: "row", gap: 10, marginTop: 18 }}>
-                <View style={{ flex: 1 }}>
+              <Pressable accessibilityRole="button" accessibilityState={{ expanded: trackingVisible }}
+                onPress={() => setTrackingVisible(!trackingVisible)} style={{ minHeight: 44, justifyContent: "center" }}>
+                <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>
+                  {tracking.mode === "standard" ? "Set tracking" : "Per-side tracking"}
+                </Text>
+              </Pressable>
+              {trackingVisible && <>
+                <WorkoutTrackingFields config={tracking} onChange={(config) => {
+                  const next = convertSetEntry(draft, tracking, config);
+                  if (next !== draft) {
+                    setRepDraft(next);
+                    editWeight(next.weight);
+                  }
+                  setTracking(config);
+                  setValidationMessage(null);
+                  setTrackingNotice("");
+                }} />
+                {onSaveTracking && <Pressable accessibilityRole="button" disabled={savingTracking}
+                  onPress={async () => {
+                    setSavingTracking(true);
+                    try {
+                      const saved = await onSaveTracking(tracking);
+                      setTrackingNotice(saved ? "Exercise defaults saved." : "Could not save exercise defaults.");
+                    } catch {
+                      setTrackingNotice("Could not save exercise defaults.");
+                    } finally {
+                      setSavingTracking(false);
+                    }
+                  }} style={{ minHeight: 44, justifyContent: "center" }}>
+                  <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>
+                    {savingTracking ? "Saving defaults…" : "Save as exercise defaults"}
+                  </Text>
+                </Pressable>}
+                {trackingNotice ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.textMuted }}>{trackingNotice}</Text> : null}
+              </>}
+              <View style={{ flexDirection: "row", gap: 10, marginTop: 12 }}>
+                {(tracking.rep_input === "separate" ? ["left", "right"] as const : ["reps"] as const).map((key) => (
+                <View key={key} style={{ flex: 1 }}>
                   <Text
                     style={{
                       fontWeight: "700",
@@ -279,12 +368,12 @@ export default function ExerciseSessionModal({
                       color: theme.colors.text,
                     }}
                   >
-                    Reps
+                    {key === "reps" ? setRepLabel(tracking) : key === "left" ? "Left reps" : "Right reps"}
                   </Text>
 
                   <TextInput
-                    value={reps}
-                    onChangeText={setReps}
+                    value={repDraft[key]}
+                    onChangeText={(value) => { setRepDraft((current) => ({ ...current, [key]: value })); setValidationMessage(null); }}
                     keyboardType="numeric"
                     placeholder="8"
                     placeholderTextColor={theme.colors.textFaint}
@@ -298,6 +387,7 @@ export default function ExerciseSessionModal({
                     }}
                   />
                 </View>
+                ))}
 
                 <View style={{ flex: 1 }}>
                   <Text
@@ -307,13 +397,13 @@ export default function ExerciseSessionModal({
                       color: theme.colors.text,
                     }}
                   >
-                    Weight kg
+                    {setWeightLabel(tracking)}
                   </Text>
 
                   <TextInput
                     value={weightKg}
-                    onChangeText={setWeightKg}
-                    keyboardType="numeric"
+                    onChangeText={(value) => { editWeight(value); setValidationMessage(null); }}
+                    keyboardType="decimal-pad"
                     placeholder="80"
                     placeholderTextColor={theme.colors.textFaint}
                     style={{
@@ -327,6 +417,38 @@ export default function ExerciseSessionModal({
                   />
                 </View>
               </View>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
+                {tracking.dumbbells === 0 && <Pressable
+                  accessibilityRole="button"
+                  disabled={loadingBodyWeight}
+                  onPress={() => void fillBodyWeight()}
+                  style={weightActionStyle}
+                >
+                  <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>
+                    {loadingBodyWeight ? "Loading body weight…" : "Use body weight"}
+                  </Text>
+                </Pressable>}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear weight"
+                  disabled={!weightKg && !loadingBodyWeight}
+                  onPress={() => editWeight("")}
+                  style={[weightActionStyle, { opacity: weightKg || loadingBodyWeight ? 1 : 0.5 }]}
+                >
+                  <Text style={{ color: theme.colors.text, fontWeight: "700" }}>Clear</Text>
+                </Pressable>
+              </View>
+              {bodyWeightMessage ? (
+                <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.textMuted, marginTop: 6, textAlign: "right" }}>
+                  {bodyWeightMessage}
+                </Text>
+              ) : null}
+              {tracking.mode !== "standard" && preview && (
+                <Text style={{ color: theme.colors.textMuted, marginTop: 8 }}>
+                  {describeWorkoutSet(preview)} · {formatTrainingNumber(setVolumeKg(preview))} kg volume
+                </Text>
+              )}
+              {saveError ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.danger }}>{saveError}</Text> : null}
 
               <Text
                 style={{
@@ -357,6 +479,7 @@ export default function ExerciseSessionModal({
 
               <Pressable
                 onPress={completeSet}
+                disabled={loadingBodyWeight || saving}
                 style={{
                   backgroundColor: theme.colors.primaryFill,
                   borderRadius: theme.radius.lg,
@@ -371,7 +494,7 @@ export default function ExerciseSessionModal({
                     fontWeight: "900",
                   }}
                 >
-                  Complete Set & Start Rest
+                  {saving ? "Saving…" : initialSet ? "Save set" : "Complete Set & Start Rest"}
                 </Text>
               </Pressable>
 

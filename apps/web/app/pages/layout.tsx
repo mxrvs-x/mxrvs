@@ -15,6 +15,8 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { getWebUser } from "@/lib/webData";
+import { supabase } from "@/lib/supabase";
+import { WebAccountContext } from "@/lib/webAccount";
 import AssistantLauncher from "@/app/components/AssistantLauncher";
 import { hasActiveStoredWorkoutSession } from "@/lib/workoutSessionStore";
 
@@ -37,7 +39,7 @@ export default function PagesLayout({
 }) {
   const pathname = usePathname() || "";
   const router = useRouter();
-  const [authReady, setAuthReady] = useState(false);
+  const [userId, setUserId] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuDialog = useRef<HTMLDialogElement>(null);
   const drawerActive = drawerLinks.some((link) => pathname.startsWith(link.href));
@@ -57,39 +59,45 @@ export default function PagesLayout({
 
   useEffect(() => {
     let active = true;
+    let authChanged = false;
+    const updateAccount = (id: string | null) => {
+      setUserId(id);
+      if (!id) router.replace("/login");
+    };
 
-    getWebUser().then((user) => {
-      if (!active) return;
-
-      if (!user) {
-        router.replace("/login");
-        return;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_IN" || event === "SIGNED_OUT") {
+        authChanged = true;
+        updateAccount(session?.user.id ?? null);
       }
+    });
 
-      setAuthReady(true);
+    void getWebUser().then((user) => {
+      if (active && !authChanged) updateAccount(user?.id ?? null);
+    }).catch(() => {
+      if (active && !authChanged) updateAccount(null);
     });
 
     return () => {
       active = false;
+      subscription.unsubscribe();
     };
   }, [router]);
 
   useEffect(() => {
+    if (!userId) return;
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!hasActiveStoredWorkoutSession()) return;
+      if (!hasActiveStoredWorkoutSession(userId)) return;
 
       event.preventDefault();
       event.returnValue = "Session is active, are you sure to close the tab?";
     };
 
     window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
+  }, [userId]);
 
-    return () => {
-      window.removeEventListener("beforeunload", warnBeforeUnload);
-    };
-  }, []);
-
-  if (!authReady) {
+  if (!userId) {
     return (
       <main className="auth-shell">
         <section className="card auth-card">
@@ -137,8 +145,10 @@ export default function PagesLayout({
 
       </aside>
 
-      <main className="page-frame">{children}</main>
-      <AssistantLauncher />
+      <WebAccountContext.Provider key={userId} value={userId}>
+        <main className="page-frame">{children}</main>
+        <AssistantLauncher />
+      </WebAccountContext.Provider>
 
       <nav className="bottom-nav" aria-label="Primary">
         {bottomLinks.map((link) => {

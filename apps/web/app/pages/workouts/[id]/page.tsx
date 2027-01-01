@@ -4,6 +4,9 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, Copy, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import EditWorkoutSet from "@/app/components/EditWorkoutSet";
+import { describeWorkoutSet, setVolumeKg, workoutVolumeKg } from "../../../../../mobile/lib/workoutSetTracking";
+import type { SavedSetValues } from "../../../../../mobile/lib/workoutSetData";
 import {
   emptyWorkouts,
   FormattedNotes,
@@ -19,6 +22,7 @@ import {
 import {
   deleteWebWorkout,
   loadWebWorkoutDetails,
+  saveWebTrackedSet,
   type SyncState,
 } from "@/lib/webData";
 import { appAlert, appConfirm, appToast } from "@/lib/sweetAlert";
@@ -65,10 +69,7 @@ function buildWorkoutClipboardText(workout: Workout, groupedSets: WorkoutSet[][]
   } else {
     groupedSets.forEach((sets) => {
       const firstSet = sets[0];
-      const exerciseVolume = sets.reduce(
-        (sum, set) => sum + set.reps * set.weight_kg,
-        0,
-      );
+      const exerciseVolume = workoutVolumeKg(sets);
 
       lines.push(
         "",
@@ -78,11 +79,9 @@ function buildWorkoutClipboardText(workout: Workout, groupedSets: WorkoutSet[][]
       );
 
       sets.forEach((set) => {
-        const setVolume = set.reps * set.weight_kg;
+        const setVolume = setVolumeKg(set);
         lines.push(
-          `- Set ${set.set_number}: ${set.reps} reps x ${
-            set.weight_kg
-          } kg (${setVolume.toLocaleString()} kg volume)`,
+          `- Set ${set.set_number} · ${describeWorkoutSet(set)} (${setVolume.toLocaleString()} kg volume)`,
         );
       });
     });
@@ -98,6 +97,7 @@ export default function WorkoutDetailsPage() {
   const [syncState, setSyncState] = useState<SyncState>("local");
   const [workouts, setWorkouts] = useState<Workout[]>(emptyWorkouts);
   const [deleting, setDeleting] = useState(false);
+  const [editing, setEditing] = useState<WorkoutSet>();
 
   useEffect(() => {
     let active = true;
@@ -129,6 +129,15 @@ export default function WorkoutDetailsPage() {
     () => (workout ? groupSets(workout.sets) : []),
     [workout],
   );
+
+  async function saveSet(values: SavedSetValues) {
+    if (!workout || !editing || !(await saveWebTrackedSet(workout.id, editing.id, values))) return false;
+    setWorkouts((current) => current.map((row) => row.id !== workout.id ? row : {
+      ...row, sets: row.sets.map((set) => set.id === editing.id ? { ...set, ...values, rest_seconds: values.rest_seconds ?? set.rest_seconds } : set),
+    }));
+    setEditing(undefined);
+    return true;
+  }
 
   async function copyWorkoutDetails() {
     if (!workout) return;
@@ -239,6 +248,7 @@ export default function WorkoutDetailsPage() {
           <h2 id="workout-summary-title">Summary</h2>
           <div className="row wrap">
             <MiniStat label="Duration" value={`${workout.duration_minutes || 0} min`} />
+            {workout.calories_burned != null && <MiniStat label="Estimated active calories" value={`${workout.calories_burned} kcal`} />}
             <MiniStat label="Sets" value={`${workout.sets.length}`} />
             <MiniStat label="Volume" value={`${totalVolume(workout).toLocaleString()} kg`} />
           </div>
@@ -249,7 +259,7 @@ export default function WorkoutDetailsPage() {
           {groupedSets.length === 0 && <div className="card muted">No sets found.</div>}
           {groupedSets.map((sets) => {
             const firstSet = sets[0];
-            const volume = sets.reduce((sum, set) => sum + set.reps * set.weight_kg, 0);
+            const volume = workoutVolumeKg(sets);
             const titleId = `exercise-${firstSet.exercise_id}`;
 
             return (
@@ -262,16 +272,19 @@ export default function WorkoutDetailsPage() {
                   <thead>
                     <tr>
                       <th scope="col">Set</th>
-                      <th scope="col">Reps</th>
-                      <th scope="col">Weight</th>
+                      <th scope="col">Reps and load</th>
+                      <th scope="col">Volume</th>
                     </tr>
                   </thead>
                   <tbody>
                     {sets.map((set) => (
                       <tr key={set.id}>
                         <th scope="row">{set.set_number}</th>
-                        <td>{set.reps}</td>
-                        <td>{set.weight_kg} kg</td>
+                        <td>{describeWorkoutSet(set)}{!set.set_tracking && <small className="muted"> · Legacy logging</small>}</td>
+                        <td>{setVolumeKg(set).toLocaleString()} kg
+                          {set.set_tracking?.version === 1 && <button className="chip" type="button"
+                            aria-label={`Edit ${set.exercise_name} set ${set.set_number}`} onClick={() => setEditing(set)}>Edit</button>}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -280,6 +293,7 @@ export default function WorkoutDetailsPage() {
             );
           })}
         </section>
+        {editing && <EditWorkoutSet key={editing.id} set={editing} close={() => setEditing(undefined)} save={saveSet} />}
 
         {(recovery.length > 0 || workout.notes.trim()) && (
           <div className="stack">

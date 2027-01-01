@@ -1,5 +1,5 @@
 import {
-  ACTIVE_WORKOUT_SESSION_KEY,
+  activeWorkoutSessionKey,
   clearStoredWorkoutSession,
   getWorkoutTimers,
   hasActiveStoredWorkoutSession,
@@ -57,47 +57,47 @@ describe("web workout session persistence", () => {
   it.each(["arms", "full_body"] as const)("restores a %s workout session", (selectedType) => {
     const { values } = installWindow();
     values.set(
-      ACTIVE_WORKOUT_SESSION_KEY,
+      activeWorkoutSessionKey("user-1"),
       JSON.stringify(session({ selectedType })),
     );
 
-    expect(readStoredWorkoutSession()?.selectedType).toBe(selectedType);
+    expect(readStoredWorkoutSession("user-1")?.selectedType).toBe(selectedType);
   });
 
   it("returns null during server rendering", () => {
-    expect(readStoredWorkoutSession()).toBeNull();
-    expect(hasActiveStoredWorkoutSession()).toBe(false);
-    expect(() => clearStoredWorkoutSession()).not.toThrow();
+    expect(readStoredWorkoutSession("user-1")).toBeNull();
+    expect(hasActiveStoredWorkoutSession("user-1")).toBe(false);
+    expect(() => clearStoredWorkoutSession("user-1")).not.toThrow();
   });
 
   it("returns null for missing or malformed storage", () => {
     const { values } = installWindow();
-    expect(readStoredWorkoutSession()).toBeNull();
+    expect(readStoredWorkoutSession("user-1")).toBeNull();
 
-    values.set(ACTIVE_WORKOUT_SESSION_KEY, "{not-json");
-    expect(readStoredWorkoutSession()).toBeNull();
+    values.set(activeWorkoutSessionKey("user-1"), "{not-json");
+    expect(readStoredWorkoutSession("user-1")).toBeNull();
   });
 
   it("rejects inactive sessions and unknown workout types", () => {
     const { values } = installWindow();
     values.set(
-      ACTIVE_WORKOUT_SESSION_KEY,
+      activeWorkoutSessionKey("user-1"),
       JSON.stringify(session({ started: false })),
     );
-    expect(readStoredWorkoutSession()).toBeNull();
+    expect(readStoredWorkoutSession("user-1")).toBeNull();
 
     values.set(
-      ACTIVE_WORKOUT_SESSION_KEY,
+      activeWorkoutSessionKey("user-1"),
       JSON.stringify({ ...session(), selectedType: "invalid" }),
     );
-    expect(readStoredWorkoutSession()).toBeNull();
+    expect(readStoredWorkoutSession("user-1")).toBeNull();
   });
 
   it("restores elapsed and rest timers for an active session", () => {
     const { values } = installWindow();
     const tenSecondsAgo = Date.now() - 10_000;
     values.set(
-      ACTIVE_WORKOUT_SESSION_KEY,
+      activeWorkoutSessionKey("user-1"),
       JSON.stringify(
         session({
           elapsedSeconds: 30,
@@ -108,7 +108,7 @@ describe("web workout session persistence", () => {
       ),
     );
 
-    expect(getWorkoutTimers(readStoredWorkoutSession()!, false, Date.now())).toMatchObject({
+    expect(getWorkoutTimers(readStoredWorkoutSession("user-1")!, false, Date.now())).toMatchObject({
       elapsedSeconds: 40,
       restRemaining: 50,
     });
@@ -117,7 +117,7 @@ describe("web workout session persistence", () => {
   it("does not advance timers while the session is paused", () => {
     const { values } = installWindow();
     values.set(
-      ACTIVE_WORKOUT_SESSION_KEY,
+      activeWorkoutSessionKey("user-1"),
       JSON.stringify(
         session({
           paused: true,
@@ -127,7 +127,7 @@ describe("web workout session persistence", () => {
       ),
     );
 
-    expect(getWorkoutTimers(readStoredWorkoutSession()!, true, Date.now())).toMatchObject({
+    expect(getWorkoutTimers(readStoredWorkoutSession("user-1")!, true, Date.now())).toMatchObject({
       elapsedSeconds: 30,
       restRemaining: 60,
     });
@@ -136,7 +136,7 @@ describe("web workout session persistence", () => {
   it("normalizes corrupted optional and numeric fields", () => {
     const { values } = installWindow();
     values.set(
-      ACTIVE_WORKOUT_SESSION_KEY,
+      activeWorkoutSessionKey("user-1"),
       JSON.stringify({
         ...session(),
         selectedExerciseIds: ["exercise-1", 42, null],
@@ -150,7 +150,7 @@ describe("web workout session persistence", () => {
       }),
     );
 
-    expect(readStoredWorkoutSession()).toEqual({
+    expect(readStoredWorkoutSession("user-1")).toEqual({
       selectedType: "push",
       selectedExerciseIds: ["exercise-1"],
       started: true,
@@ -168,7 +168,7 @@ describe("web workout session persistence", () => {
   it("never applies negative timer deltas from future timestamps", () => {
     const { values } = installWindow();
     values.set(
-      ACTIVE_WORKOUT_SESSION_KEY,
+      activeWorkoutSessionKey("user-1"),
       JSON.stringify(
         session({
           elapsedUpdatedAt: Date.now() + 10_000,
@@ -177,7 +177,7 @@ describe("web workout session persistence", () => {
       ),
     );
 
-    expect(getWorkoutTimers(readStoredWorkoutSession()!, false, Date.now())).toMatchObject({
+    expect(getWorkoutTimers(readStoredWorkoutSession("user-1")!, false, Date.now())).toMatchObject({
       elapsedSeconds: 30,
       restRemaining: 60,
     });
@@ -187,18 +187,22 @@ describe("web workout session persistence", () => {
     const { localStorage } = installWindow();
     const stored = session({ paused: true });
 
-    writeStoredWorkoutSession(stored);
+    writeStoredWorkoutSession("user-1", stored);
+    expect(readStoredWorkoutSession("user-2")).toBeNull();
+    clearStoredWorkoutSession("user-2");
+    expect(readStoredWorkoutSession("user-1")?.sets).toEqual(stored.sets);
+    localStorage.removeItem.mockClear();
     expect(localStorage.setItem).toHaveBeenCalledWith(
-      ACTIVE_WORKOUT_SESSION_KEY,
+      activeWorkoutSessionKey("user-1"),
       JSON.stringify(stored),
     );
-    expect(hasActiveStoredWorkoutSession()).toBe(true);
+    expect(hasActiveStoredWorkoutSession("user-1")).toBe(true);
 
-    clearStoredWorkoutSession();
+    clearStoredWorkoutSession("user-1");
     expect(localStorage.removeItem).toHaveBeenCalledWith(
-      ACTIVE_WORKOUT_SESSION_KEY,
+      activeWorkoutSessionKey("user-1"),
     );
-    expect(hasActiveStoredWorkoutSession()).toBe(false);
+    expect(hasActiveStoredWorkoutSession("user-1")).toBe(false);
   });
 
   it("returns null when browser storage access throws", () => {
@@ -207,6 +211,6 @@ describe("web workout session persistence", () => {
       throw new Error("storage unavailable");
     });
 
-    expect(readStoredWorkoutSession()).toBeNull();
+    expect(readStoredWorkoutSession("user-1")).toBeNull();
   });
 });

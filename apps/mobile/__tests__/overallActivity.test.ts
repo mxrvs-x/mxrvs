@@ -9,11 +9,12 @@ jest.mock(
 jest.mock("@/lib/androidStepTracker", () => ({
   archiveCurrentNativeAndroidActivity: jest.fn(),
   getNativeAndroidArchivedActivities: jest.fn(),
-  hasNativeAndroidStepTracker: jest.fn(() => false),
+  hasOwnedNativeAndroidActivity: jest.fn(() => false),
   removeNativeAndroidArchivedActivity: jest.fn(),
 }));
 
 jest.mock("@/lib/dailyActivity", () => ({
+  getDailyActivityOwner: jest.fn(),
   getDailyActivitySnapshot: jest.fn(),
   refreshDailyActivity: jest.fn(),
 }));
@@ -22,21 +23,17 @@ jest.mock("@/lib/offlineCardio", () => ({
   isOnline: jest.fn(),
 }));
 
-jest.mock("@/lib/offlineUser", () => ({
-  resolveOfflineUserId: jest.fn(),
-}));
-
 jest.mock("@/lib/supabase", () => ({
-  supabase: { from: jest.fn() },
+  supabase: { rpc: jest.fn() },
 }));
 
 import {
+  getDailyActivityOwner,
   getDailyActivitySnapshot,
   refreshDailyActivity,
   type DailyActivity,
 } from "../lib/dailyActivity";
 import { isOnline } from "../lib/offlineCardio";
-import { resolveOfflineUserId } from "../lib/offlineUser";
 import {
   archiveCurrentOverallActivity,
   syncArchivedOverallActivities,
@@ -79,36 +76,8 @@ const mockGetDailyActivitySnapshot =
     typeof getDailyActivitySnapshot
   >;
 const mockIsOnline = isOnline as jest.MockedFunction<typeof isOnline>;
-const mockResolveOfflineUserId =
-  resolveOfflineUserId as jest.MockedFunction<typeof resolveOfflineUserId>;
-const mockFrom = supabase.from as jest.Mock;
-const mockLookupMaybeSingle = jest.fn();
-const mockInsert = jest.fn();
-const mockUpdate = jest.fn();
-const mockUpdateEq = jest.fn();
-
-function installSupabaseScenario() {
-  const lookupChain = {
-    eq: jest.fn(),
-    limit: jest.fn(),
-    maybeSingle: mockLookupMaybeSingle,
-  };
-  lookupChain.eq.mockReturnValue(lookupChain);
-  lookupChain.limit.mockReturnValue(lookupChain);
-  mockUpdate.mockReturnValue({ eq: mockUpdateEq });
-
-  mockFrom.mockImplementation((table: string) => {
-    if (table !== "overall_activity") {
-      throw new Error(`Unexpected Supabase table: ${table}`);
-    }
-
-    return {
-      select: jest.fn(() => lookupChain),
-      insert: mockInsert,
-      update: mockUpdate,
-    };
-  });
-}
+const mockOwner = jest.mocked(getDailyActivityOwner);
+const mockRpc = supabase.rpc as jest.Mock;
 
 describe("archived overall activity synchronization", () => {
   let consoleLog: jest.SpyInstance;
@@ -122,11 +91,8 @@ describe("archived overall activity synchronization", () => {
     mockRefreshDailyActivity.mockResolvedValue(activity());
     mockGetDailyActivitySnapshot.mockReturnValue(activity());
     mockIsOnline.mockResolvedValue(false);
-    mockResolveOfflineUserId.mockResolvedValue("user-1");
-    mockLookupMaybeSingle.mockResolvedValue({ data: null, error: null });
-    mockInsert.mockResolvedValue({ error: null });
-    mockUpdateEq.mockResolvedValue({ error: null });
-    installSupabaseScenario();
+    mockOwner.mockReturnValue("user-1");
+    mockRpc.mockReset().mockResolvedValue({ error: null });
   });
 
   afterEach(() => {
@@ -145,110 +111,58 @@ describe("archived overall activity synchronization", () => {
   it("keeps an archived snapshot queued while offline", async () => {
     await queueActivity();
 
-    expect(mockFrom).not.toHaveBeenCalled();
+    expect(mockRpc).not.toHaveBeenCalled();
   });
 
-  it("replaces the same date with the latest JavaScript snapshot", async () => {
+  it("keeps the highest checkpoint for the same day", async () => {
     await queueActivity(activity({ steps: 4000, caloriesBurned: 200 }));
     await queueActivity(activity({ steps: 8500, caloriesBurned: 440 }));
+    await queueActivity(activity({ steps: 8000, caloriesBurned: 410 }));
     mockIsOnline.mockResolvedValue(true);
 
-    await expect(syncArchivedOverallActivities()).resolves.toEqual({
-      synced: 1,
-      remaining: 0,
-    });
-    expect(mockInsert).toHaveBeenCalledTimes(1);
-    expect(mockInsert).toHaveBeenCalledWith(
-      expect.objectContaining({ steps: 8500, calories_burned: 440 }),
+    await expect(syncArchivedOverallActivities()).resolves.toEqual({ synced: 1, remaining: 0 });
+    expect(mockRpc).toHaveBeenCalledTimes(1);
+    expect(mockRpc).toHaveBeenCalledWith(
+      "sync_overall_activity",
+      expect.objectContaining({ p_steps: 8500, p_calories_burned: 440 }),
     );
   });
 
-  it("inserts a normalized activity row and removes the queued record", async () => {
-    await queueActivity(
-      activity({ steps: 8000.9, movingSeconds: 3600.8, caloriesBurned: 420.5 }),
+  it("normalizes a snapshot and removes it only after the server accepts it", async () => {
+    await queueActivity(activity({ steps: 8000.9, movingSeconds: 3600.8, caloriesBurned: 420.5 }));
+    mockIsOnline.mockResolvedValue(true);
+    mockRpc.mockResolvedValueOnce({ error: { message: "upload failed" } });
+
+    await expect(syncArchivedOverallActivities()).resolves.toEqual({ synced: 0, remaining: 1 });
+    await expect(syncArchivedOverallActivities()).resolves.toEqual({ synced: 1, remaining: 0 });
+    expect(mockRpc).toHaveBeenLastCalledWith("sync_overall_activity", {
+      p_user_id: "user-1",
+      p_activity_date: "2026-11-22",
+      p_steps: 8000,
+      p_calories_burned: 420.5,
+      p_duration_seconds: 3600,
+    });
+  });
+
+  it("leaves snapshots with their original owner when the active account changes", async () => {
+    await queueActivity();
+    mockOwner.mockReturnValue("user-2");
+    await queueActivity(activity({ steps: 2500 }));
+    mockIsOnline.mockResolvedValue(true);
+
+    await expect(syncArchivedOverallActivities()).resolves.toEqual({ synced: 1, remaining: 0 });
+    expect(mockRpc).toHaveBeenLastCalledWith(
+      "sync_overall_activity", expect.objectContaining({ p_user_id: "user-2", p_steps: 2500 }),
     );
-    mockIsOnline.mockResolvedValue(true);
+    mockOwner.mockReturnValue(null);
+    await expect(syncArchivedOverallActivities()).resolves.toEqual({ synced: 0, remaining: 0 });
+    expect(mockRpc).toHaveBeenCalledTimes(1);
 
-    await expect(syncArchivedOverallActivities()).resolves.toEqual({
-      synced: 1,
-      remaining: 0,
-    });
-    expect(mockInsert).toHaveBeenCalledWith({
-      user_id: "user-1",
-      activity_date: "2026-11-22",
-      steps: 8000,
-      calories_burned: 420.5,
-      duration_seconds: 3600,
-      updated_at: "2026-11-22T12:00:00.000Z",
-      created_at: "2026-11-22T12:00:00.000Z",
-    });
-
-    await expect(syncArchivedOverallActivities()).resolves.toEqual({
-      synced: 0,
-      remaining: 0,
-    });
-    expect(mockInsert).toHaveBeenCalledTimes(1);
-  });
-
-  it("updates an existing activity row instead of inserting a duplicate", async () => {
-    await queueActivity();
-    mockIsOnline.mockResolvedValue(true);
-    mockLookupMaybeSingle.mockResolvedValue({
-      data: { id: "overall-activity-1" },
-      error: null,
-    });
-
-    await expect(syncArchivedOverallActivities()).resolves.toEqual({
-      synced: 1,
-      remaining: 0,
-    });
-    expect(mockUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        user_id: "user-1",
-        activity_date: "2026-11-22",
-        steps: 8000,
-      }),
+    mockOwner.mockReturnValue("user-1");
+    await expect(syncArchivedOverallActivities()).resolves.toEqual({ synced: 1, remaining: 0 });
+    expect(mockRpc).toHaveBeenLastCalledWith(
+      "sync_overall_activity", expect.objectContaining({ p_user_id: "user-1", p_steps: 8000 }),
     );
-    expect(mockUpdateEq).toHaveBeenCalledWith("id", "overall-activity-1");
-    expect(mockInsert).not.toHaveBeenCalled();
-  });
-
-  it("retains the record when the database lookup fails", async () => {
-    await queueActivity();
-    mockIsOnline.mockResolvedValue(true);
-    mockLookupMaybeSingle.mockResolvedValue({
-      data: null,
-      error: { message: "lookup failed" },
-    });
-
-    await expect(syncArchivedOverallActivities()).resolves.toEqual({
-      synced: 0,
-      remaining: 1,
-    });
-    expect(mockInsert).not.toHaveBeenCalled();
-  });
-
-  it("retains the record when insertion fails", async () => {
-    await queueActivity();
-    mockIsOnline.mockResolvedValue(true);
-    mockInsert.mockResolvedValue({ error: { message: "insert failed" } });
-
-    await expect(syncArchivedOverallActivities()).resolves.toEqual({
-      synced: 0,
-      remaining: 1,
-    });
-  });
-
-  it("does not upload queued activity without a resolved user", async () => {
-    await queueActivity();
-    mockIsOnline.mockResolvedValue(true);
-    mockResolveOfflineUserId.mockResolvedValue(null);
-
-    await expect(syncArchivedOverallActivities()).resolves.toEqual({
-      synced: 0,
-      remaining: 1,
-    });
-    expect(mockFrom).not.toHaveBeenCalled();
   });
 
   it("shares one active synchronization across concurrent callers", async () => {
@@ -256,7 +170,7 @@ describe("archived overall activity synchronization", () => {
     mockIsOnline.mockResolvedValue(true);
     const upload = deferred<{ error: null }>();
     const uploadStarted = deferred<void>();
-    mockInsert.mockImplementation(() => {
+    mockRpc.mockImplementation(() => {
       uploadStarted.resolve();
       return upload.promise;
     });
@@ -270,7 +184,7 @@ describe("archived overall activity synchronization", () => {
       { synced: 1, remaining: 0 },
       { synced: 1, remaining: 0 },
     ]);
-    expect(mockInsert).toHaveBeenCalledTimes(1);
+    expect(mockRpc).toHaveBeenCalledTimes(1);
   });
 
   it("archives the current in-memory snapshot if refresh fails", async () => {
@@ -285,8 +199,9 @@ describe("archived overall activity synchronization", () => {
     mockIsOnline.mockResolvedValue(true);
     await syncArchivedOverallActivities();
 
-    expect(mockInsert).toHaveBeenCalledWith(
-      expect.objectContaining({ steps: 6200, calories_burned: 310 }),
+    expect(mockRpc).toHaveBeenCalledWith(
+      "sync_overall_activity",
+      expect.objectContaining({ p_steps: 6200, p_calories_burned: 310 }),
     );
   });
 });

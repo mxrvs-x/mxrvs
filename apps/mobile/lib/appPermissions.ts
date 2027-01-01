@@ -4,7 +4,7 @@ import * as ImagePicker from "expo-image-picker";
 import * as Location from "expo-location";
 import * as MediaLibrary from "expo-media-library/legacy";
 import * as Notifications from "expo-notifications";
-import { Pedometer } from "expo-sensors";
+import { Accelerometer, Pedometer } from "expo-sensors";
 import {
   Alert,
   Linking,
@@ -28,8 +28,10 @@ async function requestPhysicalActivityPermission() {
 
 export async function requestFitnessPermissions({
   showSettingsAlert = true,
+  indoorCardio = false,
 }: {
   showSettingsAlert?: boolean;
+  indoorCardio?: boolean;
 } = {}) {
   const results = {
     locationGranted: false,
@@ -39,8 +41,10 @@ export async function requestFitnessPermissions({
   };
 
   try {
-    const locationPermission = await Location.requestForegroundPermissionsAsync();
-    results.locationGranted = locationPermission.status === "granted";
+    if (!indoorCardio) {
+      const locationPermission = await Location.requestForegroundPermissionsAsync();
+      results.locationGranted = locationPermission.status === "granted";
+    }
     const nativeAndroidSensorAvailable =
       Platform.OS === "android" &&
       (await isNativeAndroidStepTrackerAvailable());
@@ -48,10 +52,12 @@ export async function requestFitnessPermissions({
       nativeAndroidSensorAvailable ||
       (await Pedometer.isAvailableAsync().catch(() => false));
 
-    if (results.pedometerAvailable) {
+    const indoorMotionAvailable = indoorCardio && !results.pedometerAvailable && Platform.OS !== "web" &&
+      await Accelerometer.isAvailableAsync().catch(() => false);
+    if (results.pedometerAvailable || indoorMotionAvailable) {
       results.activityGranted = await requestPhysicalActivityPermission();
 
-      if (results.activityGranted) {
+      if (results.activityGranted && results.pedometerAvailable) {
         await startDailyActivityTracking().catch((error) => {
           console.log("Start daily activity tracking error:", error);
         });
@@ -61,12 +67,14 @@ export async function requestFitnessPermissions({
     console.error("Permission Request Error:", error);
   }
 
-  results.allGranted = results.locationGranted && results.activityGranted;
+  results.allGranted = (indoorCardio || results.locationGranted) && results.activityGranted;
 
   if (!results.allGranted && showSettingsAlert) {
     Alert.alert(
       "Permissions Required",
-      "To count steps and track cardio, enable Location and Physical Activity access in Settings.",
+      indoorCardio
+        ? "To count treadmill steps, enable Physical Activity access in Settings."
+        : "To count steps and track cardio, enable Location and Physical Activity access in Settings.",
       [
         { text: "Cancel", style: "cancel" },
         { text: "Open Settings", onPress: () => Linking.openSettings() },

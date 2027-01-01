@@ -8,6 +8,7 @@ import {
 } from "@/lib/offlineWorkouts";
 import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/lib/theme";
+import { normalizeTracking, type SetTrackingConfig } from "@/lib/workoutSetTracking";
 import {
   dedupeExercisesByMuscleGroup,
   formatMuscleGroup,
@@ -39,6 +40,7 @@ type Exercise = {
   muscle_group: string | null;
   movement_type: WorkoutType | null;
   is_compound: boolean;
+  tracking?: SetTrackingConfig | null;
   created_at: string;
 };
 
@@ -48,6 +50,7 @@ type ExerciseForm = {
   muscle_group: string;
   movement_type: WorkoutType | null;
   is_compound: boolean;
+  tracking?: SetTrackingConfig | null;
 };
 
 const FILTERS: ("all" | MuscleGroup)[] = [
@@ -189,6 +192,7 @@ export default function WorkoutSetupScreen() {
       muscle_group: exercise.muscle_group || "chest",
       movement_type: null,
       is_compound: exercise.is_compound,
+      tracking: exercise.tracking,
     });
     setModalVisible(true);
   }
@@ -229,6 +233,7 @@ export default function WorkoutSetupScreen() {
           muscle_group: nextForm.muscle_group,
           movement_type: null,
           is_compound: nextForm.is_compound,
+          tracking: normalizeTracking(nextForm.tracking),
         })
         .eq("id", nextForm.id)
         .eq("user_id", user.id);
@@ -250,6 +255,7 @@ export default function WorkoutSetupScreen() {
         muscle_group: nextForm.muscle_group,
         movement_type: null,
         is_compound: nextForm.is_compound,
+        tracking: normalizeTracking(nextForm.tracking),
       });
 
       if (error) {

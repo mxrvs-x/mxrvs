@@ -213,7 +213,7 @@ export default function CardioDetailsScreen() {
       formatDate(session.session_date),
       `Distance: ${Number(session.distance_km || 0).toFixed(2)} km`,
       `Steps: ${session.steps || 0}`,
-      `Calories: ${session.calories_burned || 0} kcal`,
+      ...(session.calories_burned == null ? [] : [`Calories: ${session.calories_burned} kcal`]),
       `Duration: ${formatTime(session.duration_seconds)}`,
     ].join("\n");
   }
@@ -656,7 +656,7 @@ export default function CardioDetailsScreen() {
                 />
                 <ExportMetric
                   label="Calories"
-                  value={`${session.calories_burned || 0}`}
+                  value={session.calories_burned == null ? "—" : String(session.calories_burned)}
                   onImageBackground={Boolean(exportBackgroundUri)}
                 />
               </View>
@@ -816,7 +816,7 @@ export default function CardioDetailsScreen() {
               <StatBox
                 theme={theme}
                 label="Calories"
-                value={`${session.calories_burned || 0} kcal`}
+                value={session.calories_burned == null ? "—" : `${session.calories_burned} kcal`}
               />
             </View>
 

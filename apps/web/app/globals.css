@@ -428,8 +428,28 @@ h3 {
 .fitness-phase-fields label { display: grid; gap: 6px; min-width: 0; }
 .fitness-phase-fields .input { width: 100%; min-width: 0; }
 .fitness-phase-history { margin-block: 12px; }
+.macro-distribution { display: flex; overflow: hidden; height: 8px; border-radius: 999px; background: var(--surface-alt); }
+.macro-distribution span { flex-basis: 0; }
+.macro-protein { background: var(--primary); }
+.macro-carbs { background: var(--success); }
+.macro-fat { background: var(--warning); }
+.macro-dot { display: inline-block; width: 7px; height: 7px; margin-inline-end: 6px; border-radius: 50%; }
+.macro-breakdown table { width: 100%; border-collapse: collapse; }
+.macro-breakdown :is(th, td) { padding: 6px 3px; border-bottom: 1px solid var(--border); text-align: end; }
+.macro-breakdown th:first-child { text-align: start; overflow-wrap: anywhere; }
+.weigh-in-fields { margin-top: 12px; gap: 12px; }
+.weigh-in-fields legend { margin-bottom: 6px; }
+.weigh-in-fields .chips { flex-wrap: wrap; }
+.weigh-in-fields .chip { display: inline-flex; cursor: pointer; white-space: normal; }
+.weigh-in-fields .chip:has(input:checked) {
+  background: var(--primary-fill);
+  border-color: var(--primary);
+  color: var(--text-inverse);
+}
+.weigh-in-note { white-space: pre-wrap; overflow-wrap: anywhere; }
 
-.fitness-phase-dialog {
+.fitness-phase-dialog,
+.personal-information-dialog {
   box-sizing: border-box;
   width: min(640px, calc(100% - 24px));
   max-height: calc(100vh - 24px);
@@ -447,7 +467,16 @@ h3 {
   background: rgb(4 10 18 / 65%);
 }
 
-html:has(.fitness-phase-dialog[open]) {
+.personal-information-dialog {
+  width: min(460px, calc(100% - 24px));
+}
+
+.personal-information-dialog::backdrop {
+  background: rgb(4 10 18 / 65%);
+  backdrop-filter: blur(5px);
+}
+
+html:has(:is(.fitness-phase-dialog, .personal-information-dialog)[open]) {
   overflow: hidden;
 }
 
@@ -582,6 +611,39 @@ html:has(.fitness-phase-dialog[open]) {
   max-width: 100%;
   overflow-x: auto;
   padding-bottom: 2px;
+}
+
+.set-log-inputs {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.set-log-form details > .grid {
+  margin-block: 10px;
+}
+
+.set-log-weight-tools {
+  display: grid;
+  gap: 6px;
+  justify-items: end;
+  text-align: right;
+}
+
+.set-log-weight-tools > .row {
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.set-log-form .rest-picker {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  overflow: visible;
+  padding-bottom: 0;
+}
+
+.set-log-form .rest-picker .chip {
+  padding-inline: 4px;
 }
 
 .session-scroll {

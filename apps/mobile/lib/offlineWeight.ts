@@ -6,6 +6,7 @@ import {
   resolveOfflineUserId,
 } from "@/lib/offlineUser";
 import { supabase } from "@/lib/supabase";
+import { sameWeighInContext, weighInValues, WEIGH_IN_COLUMNS, type WeighInContext } from "@/lib/weighIn";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const OFFLINE_WEIGHT_KEY = "offline_body_weight_logs";
@@ -21,12 +22,12 @@ let pendingWrite = Promise.resolve();
 export type BodyStatsCache = {
   id: string;
   user_id: string;
-  height_cm: number;
-  created_at: string;
+  height_cm: number | null;
+  created_at?: string;
   updated_at?: string | null;
 };
 
-export type OfflineBodyWeightLog = {
+export type OfflineBodyWeightLog = WeighInContext & {
   temp_id: string;
   user_id: string;
   date: string;
@@ -83,8 +84,9 @@ export async function saveOfflineBodyWeightLog(log: OfflineBodyWeightLog) {
 
 async function completePendingWeight(synced: OfflineBodyWeightLog, remoteId: string) {
   await updatePendingLogs((existing) => existing.flatMap((log) => {
-    if (log.temp_id !== synced.temp_id) return [log];
-    if (log.weight_kg === synced.weight_kg && log.body_fat_percent === synced.body_fat_percent) return [];
+    if (log.user_id !== synced.user_id || log.temp_id !== synced.temp_id) return [log];
+    if (log.weight_kg === synced.weight_kg && log.body_fat_percent === synced.body_fat_percent &&
+        sameWeighInContext(log, synced)) return [];
     // An edit saved while the upload was running still needs to reach the same row.
     return [{ ...log, target_id: remoteId }];
   }));
@@ -133,9 +135,7 @@ export async function loadLatestBodyWeightLog() {
 
   const { data, error } = await supabase
     .from("body_weight_logs")
-    .select(
-      "id, user_id, date, logged_at, weight_kg, body_fat_percent, created_at",
-    )
+    .select(WEIGHT_COLUMNS)
     .eq("user_id", userId)
     .order("logged_at", { ascending: false })
     .order("created_at", { ascending: false })
@@ -162,8 +162,8 @@ function pendingRecord(log: OfflineBodyWeightLog): BodyWeightLogRecord {
   return { ...log, id: log.target_id ?? log.temp_id, offline: true };
 }
 
-const WEIGHT_COLUMNS = "id, user_id, date, logged_at, weight_kg, body_fat_percent, created_at";
-type WeightValues = Pick<OfflineBodyWeightLog, "weight_kg" | "body_fat_percent">;
+const WEIGHT_COLUMNS = `id,user_id,date,logged_at,weight_kg,body_fat_percent,created_at,${WEIGH_IN_COLUMNS}`;
+type WeightValues = Pick<OfflineBodyWeightLog, "weight_kg" | "body_fat_percent"> & WeighInContext;
 
 async function findRemoteWeightLog(userId: string, date: string) {
   const { data, error } = await supabase.from("body_weight_logs")
@@ -196,11 +196,11 @@ export async function saveBodyWeightEntry(
   const targetId = pending?.target_id ?? (editing?.offline
     ? online ? (await findRemoteWeightLog(userId, log.date))?.id : undefined
     : editing?.id);
-  const values = { weight_kg: log.weight_kg, body_fat_percent: log.body_fat_percent };
+  const values = { weight_kg: log.weight_kg, body_fat_percent: log.body_fat_percent, ...weighInValues(log) };
   if (online) {
     const table = supabase.from("body_weight_logs");
     const query = targetId ? table.update(values).eq("user_id", userId).eq("id", targetId)
-      : table.insert({ ...log, user_id: userId });
+      : table.insert({ date: log.date, logged_at: log.logged_at, ...values, user_id: userId });
     const { data, error } = await query.select(WEIGHT_COLUMNS).single();
     if (error?.code === "23505" && !targetId) {
       const existing = await findRemoteWeightLog(userId, log.date);
@@ -322,8 +322,10 @@ async function runOfflineBodyWeightSync(): Promise<SyncResult> {
 
   for (const log of logs) {
     const { temp_id: _tempId, target_id, ...payload } = log;
+    const context = weighInValues(log);
+    let remoteId = target_id;
 
-    if (!target_id) {
+    if (!remoteId) {
       const { data: existing, error: existingError } = await supabase
         .from("body_weight_logs")
         .select("id")
@@ -332,15 +334,18 @@ async function runOfflineBodyWeightSync(): Promise<SyncResult> {
         .limit(1);
 
       if (!existingError && existing && existing.length > 0) {
-        await completePendingWeight(log, existing[0].id);
-        synced++;
-        continue;
+        remoteId = existing[0].id;
+        if (Object.keys(context).length === 0) {
+          await completePendingWeight(log, existing[0].id);
+          synced++;
+          continue;
+        }
       }
     }
 
     const table = supabase.from("body_weight_logs");
-    const query = target_id ? table.update({ weight_kg: log.weight_kg, body_fat_percent: log.body_fat_percent })
-      .eq("user_id", log.user_id).eq("id", target_id) : table.insert(payload);
+    const query = remoteId ? table.update({ weight_kg: log.weight_kg, body_fat_percent: log.body_fat_percent, ...context })
+      .eq("user_id", log.user_id).eq("id", remoteId) : table.insert({ ...payload, ...context });
     const { data, error } = await query.select(WEIGHT_COLUMNS).single();
 
     if (!error && data) {

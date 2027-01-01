@@ -5,7 +5,6 @@ import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, Copy, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
-  emptyCardio,
   FormattedNotes,
   formatDate,
   formatDuration,
@@ -15,7 +14,7 @@ import {
 } from "@/app/components/shared";
 import {
   deleteWebCardioSession,
-  loadWebCardio,
+  loadWebCardioDetails,
   type SyncState,
 } from "@/lib/webData";
 import { appAlert, appConfirm, appToast } from "@/lib/sweetAlert";
@@ -41,7 +40,7 @@ function buildCardioClipboardText(session: CardioSession) {
     "",
     `Distance: ${session.distance_km.toFixed(2)} km`,
     `Steps: ${session.steps}`,
-    `Calories Burned: ${session.calories_burned} kcal`,
+    ...(session.calories_burned == null ? [] : [`Calories Burned: ${session.calories_burned} kcal`]),
     `Duration: ${formatDuration(session.duration_seconds)}`,
   ];
 
@@ -57,13 +56,14 @@ export default function CardioDetailsPage() {
   const router = useRouter();
   const sessionId = routeParam(params.id);
   const [syncState, setSyncState] = useState<SyncState>("local");
-  const [sessions, setSessions] = useState<CardioSession[]>(emptyCardio);
+  const [loadedSession, setLoadedSession] = useState<CardioSession | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
+    if (!sessionId) return;
     let active = true;
 
-    loadWebCardio().then((data) => {
+    loadWebCardioDetails(sessionId).then((data) => {
       if (!active) return;
       if (!data) {
         void appAlert(
@@ -74,16 +74,16 @@ export default function CardioDetailsPage() {
         return;
       }
 
-      setSessions(data);
+      setLoadedSession(data);
       setSyncState("supabase");
     });
 
     return () => {
       active = false;
     };
-  }, []);
+  }, [sessionId]);
 
-  const session = sessions.find((item) => item.id === sessionId) || null;
+  const session = loadedSession?.id === sessionId ? loadedSession : null;
 
   async function copyCardioDetails() {
     if (!session) return;
@@ -202,7 +202,7 @@ export default function CardioDetailsPage() {
               value={paceText(session.distance_km, session.duration_seconds)}
             />
             <MiniStat label="Steps" value={`${session.steps}`} />
-            <MiniStat label="Calories" value={`${session.calories_burned} kcal`} />
+            <MiniStat label="Calories" value={session.calories_burned == null ? "—" : `${session.calories_burned} kcal`} />
           </div>
         </div>
 

@@ -15,6 +15,9 @@ import type { ChartOptions } from "chart.js";
 import { ChevronLeft, ChevronRight, Maximize2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Bar, Line } from "react-chartjs-2";
+import { useWebAccountId } from "@/lib/webAccount";
+import type { WeighInContext } from "../../../mobile/lib/weighIn";
+import { workoutVolumeKg, type SetTracking, type SetTrackingConfig } from "../../../mobile/lib/workoutSetTracking";
 import {
   WORKOUT_PLANS as sharedWorkoutPlans,
   type MuscleGroup,
@@ -45,6 +48,7 @@ export type Exercise = {
   name: string;
   muscle_group: MuscleGroup;
   is_compound: boolean;
+  tracking?: SetTrackingConfig | null;
 };
 
 export type WorkoutSet = {
@@ -55,6 +59,7 @@ export type WorkoutSet = {
   reps: number;
   weight_kg: number;
   rest_seconds: number;
+  set_tracking?: SetTracking | null;
 };
 
 export type RecoveryCheckIn = {
@@ -106,6 +111,7 @@ export type Workout = RecoveryCheckIn & {
   workout_type: WorkoutType;
   notes: string;
   duration_minutes: number;
+  calories_burned?: number | null;
   created_at: string;
   sets: WorkoutSet[];
 };
@@ -117,7 +123,7 @@ export type CardioSession = {
   session_date: string;
   distance_km: number;
   duration_seconds: number;
-  calories_burned: number;
+  calories_burned: number | null;
   steps: number;
   notes: string;
 };
@@ -129,7 +135,7 @@ export type CreatineLog = {
   created_at: string;
 };
 
-export type BodyWeightLog = {
+export type BodyWeightLog = WeighInContext & {
   id: string;
   date: string;
   logged_at: string;
@@ -238,30 +244,33 @@ export function FormattedNotes({
 }
 
 export function totalVolume(workout: Workout) {
-  return workout.sets.reduce((sum, set) => sum + set.reps * set.weight_kg, 0);
+  return workoutVolumeKg(workout.sets);
 }
 
 export function useLocalState<T>(key: string, initialValue: T) {
+  const userId = useWebAccountId();
+  const storageKey = `${key}:${userId}`;
   const [value, setValue] = useState<T>(initialValue);
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    const stored = window.localStorage.getItem(key);
-    if (stored) {
-      try {
-        setValue(JSON.parse(stored) as T);
-      } catch {
-        setValue(initialValue);
-      }
+    try {
+      const stored = window.localStorage.getItem(storageKey);
+      if (stored) setValue(JSON.parse(stored) as T);
+    } catch {
+      setValue(initialValue);
     }
     setReady(true);
-  }, [initialValue, key]);
+  }, [initialValue, storageKey]);
 
   useEffect(() => {
-    if (ready) {
-      window.localStorage.setItem(key, JSON.stringify(value));
+    if (!ready) return;
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(value));
+    } catch {
+      // The page remains usable when browser storage is unavailable.
     }
-  }, [key, ready, value]);
+  }, [ready, storageKey, value]);
 
   return [value, setValue, ready] as const;
 }

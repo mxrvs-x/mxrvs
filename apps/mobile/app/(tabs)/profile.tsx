@@ -1,5 +1,8 @@
 import { KeyboardFormScrollView } from "@/components/KeyboardForm";
 import AccountSettings from "@/components/AccountSettings";
+import PersonalInformation from "@/components/PersonalInformation";
+import { BMI_NOTE, calculateBmi, validBodyFat, validHeight, validWeight } from "@/lib/personalFitness";
+import { saveFitnessBodyStats } from "@/lib/personalFitnessData";
 import FitnessPhases from "@/components/FitnessPhases";
 import EditHeightModal, { HeightForm } from "@/components/EditHeightModal";
 import LogBodyWeightModal from "@/components/LogBodyWeightModal";
@@ -35,8 +38,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 type BodyStats = {
   id: string;
   user_id: string;
-  height_cm: number;
-  created_at: string;
+  height_cm: number | null;
+  created_at?: string;
   updated_at?: string | null;
 };
 
@@ -88,6 +91,8 @@ export default function ProfileScreen() {
   const [bodyWeightLog, setBodyWeightLog] = useState<BodyWeightLogRecord | null>(
     null,
   );
+  const [bodyFatLog, setBodyFatLog] = useState<BodyWeightLogRecord | null>(null);
+  const bmi = calculateBmi(bodyWeightLog?.weight_kg, bodyStats?.height_cm);
   const [userDetails, setUserDetails] = useState<UserDetails | null>(null);
 
   const [alertOpen, setAlertOpen] = useState(false);
@@ -114,6 +119,7 @@ export default function ProfileScreen() {
       setUserDetails(null);
       setBodyStats(null);
       setBodyWeightLog(null);
+      setBodyFatLog(null);
       setLoading(false);
       setRefreshing(false);
       return;
@@ -129,12 +135,17 @@ export default function ProfileScreen() {
     });
 
     const [stats, weightLogs] = await Promise.all([
-      online ? supabase.from("body_stats").select("*").eq("user_id", userId)
-        .order("created_at", { ascending: false }).limit(1).maybeSingle() : null,
+      online ? supabase.from("body_stats").select("id,user_id,height_cm,created_at,updated_at").eq("user_id", userId)
+        .order("created_at", { ascending: false, nullsFirst: false }).order("id", { ascending: false }).limit(1).maybeSingle() : null,
       loadBodyWeightLogs(),
     ]);
     const nextStats = (stats?.data ?? fallback.stats) as BodyStats | null;
-    const latest = weightLogs[0] ?? (fallback.latestWeightLog?.user_id === userId ? fallback.latestWeightLog : null);
+    const today = toLocalDateKey();
+    const latest = weightLogs.find((log) => log.date <= today && validWeight(log.weight_kg))
+      ?? (fallback.latestWeightLog?.user_id === userId && fallback.latestWeightLog.date <= today
+        && validWeight(fallback.latestWeightLog.weight_kg) ? fallback.latestWeightLog : null);
+    setBodyFatLog(weightLogs.find((log) => log.date <= today && validBodyFat(log.body_fat_percent))
+      ?? (latest && validBodyFat(latest.body_fat_percent) ? latest : null));
     setBodyStats(nextStats);
     setBodyWeightLog(latest);
     await cacheBodyStats(nextStats);
@@ -162,9 +173,14 @@ export default function ProfileScreen() {
   useFocusEffect(
     useCallback(() => {
       const refreshEmail = () => void refreshAccountEmail().catch(() => {});
-      void loadProfile().then(refreshEmail);
+      const refreshProfile = () => void loadProfile().then(refreshEmail).catch((error) => {
+        console.warn("Could not refresh profile:", error);
+        setLoading(false);
+        setRefreshing(false);
+      });
+      refreshProfile();
       const subscription = AppState.addEventListener("change", (state) => {
-        if (state === "active") refreshEmail();
+        if (state === "active") refreshProfile();
       });
       return () => subscription.remove();
     }, [refreshAccountEmail]),
@@ -198,7 +214,7 @@ export default function ProfileScreen() {
 
     const heightCm = Number(form.height_cm);
 
-    if (!Number.isFinite(heightCm) || heightCm <= 0) {
+    if (!validHeight(heightCm)) {
       savingHeightRef.current = false;
       showAlert("Required", "Please enter a valid height.");
       return;
@@ -207,28 +223,11 @@ export default function ProfileScreen() {
     try {
       setSavingHeight(true);
 
-      const payload = {
-        user_id: user.id,
-        height_cm: heightCm,
-        updated_at: new Date().toISOString(),
-      };
-
-      const query = bodyStats?.id
-        ? supabase
-            .from("body_stats")
-            .update(payload)
-            .eq("id", bodyStats.id)
-            .select("*")
-        : supabase.from("body_stats").insert(payload).select("*");
-
-      const { data, error } = await query.single();
-
-      if (error) {
-        showAlert("Update Failed", error.message, true);
-        return;
-      }
-
-      setBodyStats(data as BodyStats);
+      const data = await saveFitnessBodyStats(supabase, user.id, { height: heightCm });
+      const nextStats = { id: data.id, user_id: user.id, height_cm: data.height_cm };
+      setBodyStats(nextStats);
+      await cacheBodyStats(nextStats);
+      void refreshDailyActivity().catch(() => {});
       setEditHeightVisible(false);
       showAlert("Updated", "Your height is saved for step distance estimates.");
     } catch (error) {
@@ -279,6 +278,9 @@ export default function ProfileScreen() {
         <LogBodyWeightModal userId={userDetails.id} initialLog={weightEditor.row} latestWeight={bodyWeightLog?.weight_kg}
           onClose={() => setWeightEditor(null)} onSaved={(log, edited) => {
             setBodyWeightLog((previous) => !previous || previous.id === log.id || Date.parse(previous.logged_at) <= Date.parse(log.logged_at) ? log : previous);
+            setBodyFatLog((previous) => validBodyFat(log.body_fat_percent) &&
+              (!previous || previous.id === log.id || Date.parse(previous.logged_at) <= Date.parse(log.logged_at)) ? log : previous);
+            void loadProfile().catch(() => {});
             setWeightEditor(null);
             showAlert(log.offline ? "Saved Offline" : edited ? "Weight Updated" : "Logged",
               log.offline ? "Your weight will sync when you are online." : "Your weight log was saved.");
@@ -341,7 +343,10 @@ export default function ProfileScreen() {
         </View>
 
         {userDetails && (
-          <FitnessPhases key={userDetails.id} weight={bodyWeightLog?.weight_kg} height={bodyStats?.height_cm} />
+          <>
+            <PersonalInformation key={userDetails.id} userId={userDetails.id} />
+            <FitnessPhases userId={userDetails.id} />
+          </>
         )}
 
         <Text
@@ -409,16 +414,19 @@ export default function ProfileScreen() {
               theme={theme}
               icon={<Ruler size={18} color={theme.colors.primary} />}
               label="Height"
-              value={formatNumber(bodyStats?.height_cm, " cm")}
+              value={formatNumber(validHeight(bodyStats?.height_cm) ? bodyStats.height_cm : null, " cm")}
               detail="Used for indoor distance"
             />
             <StatBox
               theme={theme}
               label="Body Fat"
-              value={formatNumber(bodyWeightLog?.body_fat_percent, "%")}
-              detail="Optional"
+              value={formatNumber(bodyFatLog?.body_fat_percent, "%")}
+              detail={bodyFatLog?.date ?? "No log yet"}
             />
           </View>
+
+          <Text style={{ color: theme.colors.text, fontWeight: "800", marginTop: 10 }}>BMI · {bmi === null ? "--" : `${bmi.toFixed(2)} kg/m²`}</Text>
+          <Text style={{ color: theme.colors.textMuted }}>{BMI_NOTE}</Text>
 
           <View style={{ flexDirection: "row", gap: 10, marginTop: 14 }}>
             <ActionButton

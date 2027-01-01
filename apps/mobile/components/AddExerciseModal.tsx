@@ -1,4 +1,6 @@
 import { KeyboardFormInput as TextInput, KeyboardFormScrollView } from "@/components/KeyboardForm";
+import WorkoutTrackingFields from "@/components/WorkoutTrackingFields";
+import { normalizeTracking, type SetTrackingConfig } from "@/lib/workoutSetTracking";
 import {
   MUSCLE_GROUPS,
   formatMuscleGroup,
@@ -21,6 +23,7 @@ type ExerciseForm = {
   muscle_group: string;
   movement_type: WorkoutType | null;
   is_compound: boolean;
+  tracking?: SetTrackingConfig | null;
 };
 
 type Props = {
@@ -244,6 +247,11 @@ export default function AddExerciseModal({
                   Isolation
                 </Text>
               </Pressable>
+            </View>
+
+            <View style={{ marginTop: 16 }}>
+              <WorkoutTrackingFields config={normalizeTracking(localForm.tracking)}
+                onChange={(tracking) => setLocalForm({ ...localForm, tracking })} />
             </View>
 
             {/* ACTIONS */}

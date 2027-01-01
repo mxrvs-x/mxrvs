@@ -6,8 +6,13 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import ReportTabs from "@/app/components/ReportTabs";
 import RecordsTable from "@/app/components/RecordsTable";
 import Pagination from "@/app/components/Pagination";
+import { useWebAccountId } from "@/lib/webAccount";
 import AccountSettings from "@/app/components/AccountSettings";
+import PersonalInformation from "@/app/components/PersonalInformation";
+import { BMI_NOTE, calculateBmi, validBodyFat, validHeight, validWeight } from "../../../../mobile/lib/personalFitness";
+import { missingWeighInConditions, WEIGH_IN_CONDITIONS, weighInDetails, type WeighInContext } from "../../../../mobile/lib/weighIn";
 import FitnessPhases from "@/app/components/FitnessPhases";
+import WeighInFields from "@/app/components/WeighInFields";
 import {
   BodyWeightLog,
   emptyProfile,
@@ -35,9 +40,11 @@ function formatNumber(value?: number | null, unit = "") {
 }
 
 export default function ProfilePage() {
+  const userId = useWebAccountId();
   const router = useRouter();
   const [profile, setProfile] = useLocalState("mxrvs-web-profile", emptyProfile);
   const [weightEditor, setWeightEditor] = useState<{ date: string; log?: BodyWeightLog; existing?: BodyWeightLog } | null>(null);
+  const [weightDetails, setWeightDetails] = useState<BodyWeightLog | null>(null);
   const [savingWeight, setSavingWeight] = useState(false);
   const weightOperation = useRef(false);
   const [heightModalOpen, setHeightModalOpen] = useState(false);
@@ -46,32 +53,35 @@ export default function ProfilePage() {
 
   useEffect(() => {
     let active = true;
+    let revision = 0;
 
-    loadWebProfile(emptyProfile).then((data) => {
-      if (!active) return;
-      if (!data) {
-        void appAlert(
-          "Profile Load Failed",
-          "Could not load your profile from Supabase.",
-          "error",
-        );
-        return;
-      }
-      setProfile(data);
-      setSyncState("supabase");
-    });
+    function refreshMeasurements() {
+      const request = ++revision;
+      void loadWebProfile(emptyProfile, userId).then((data) => {
+        if (!active || request !== revision) return;
+        if (!data) {
+          if (request === 1) void appAlert("Profile Load Failed", "Could not load your profile from Supabase.", "error");
+          return;
+        }
+        setProfile(data);
+        setSyncState("supabase");
+      });
+    }
+    refreshMeasurements();
+    window.addEventListener("focus", refreshMeasurements);
 
     return () => {
       active = false;
+      window.removeEventListener("focus", refreshMeasurements);
     };
-  }, [setProfile]);
+  }, [setProfile, userId]);
 
   useEffect(() => {
     let active = true;
     function refreshEmail() {
       void getWebUser().then((user) => {
         const email = user?.email;
-        if (active && email) {
+        if (active && user?.id === userId && email) {
           setProfile((current) => current.email === email ? current : { ...current, email });
         }
       }).catch(() => {});
@@ -81,11 +91,15 @@ export default function ProfilePage() {
       active = false;
       window.removeEventListener("focus", refreshEmail);
     };
-  }, [setProfile]);
+  }, [setProfile, userId]);
 
-  const latestLog = useMemo(() => {
-    return [...profile.weightLogs].sort((a, b) => b.logged_at.localeCompare(a.logged_at))[0] || null;
+  const recentLogs = useMemo(() => {
+    return [...profile.weightLogs].filter((log) => log.date <= toDateKey())
+      .sort((a, b) => b.logged_at.localeCompare(a.logged_at));
   }, [profile.weightLogs]);
+  const latestLog = recentLogs.find((log) => validWeight(log.weight_kg));
+  const latestFat = recentLogs.find((log) => validBodyFat(log.body_fat_percent));
+  const bmi = calculateBmi(latestLog?.weight_kg, profile.height_cm);
   const weightTotalPages = Math.max(
     1,
     Math.ceil(profile.weightLogs.length / PAGE_SIZE),
@@ -99,6 +113,7 @@ export default function ProfilePage() {
   const previouslyLogged = weightEditor && !weightEditor.log
     ? weightEditor.existing ?? profile.weightLogs.find((log) => log.date === weightEditor.date)
     : undefined;
+  const detailConditions = weightDetails ? weighInDetails(weightDetails) : [];
 
   async function logWeight(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -108,6 +123,13 @@ export default function ProfilePage() {
     const bodyFatValue = String(form.get("body_fat_percent") || "").trim();
     const bodyFat = bodyFatValue ? Number(bodyFatValue) : null;
     const { date, log } = weightEditor;
+    const context: WeighInContext = {};
+    for (const { key } of WEIGH_IN_CONDITIONS) {
+      const selected = form.get(key);
+      if (selected !== null) context[key] = selected === "true" ? true : selected === "false" ? false : null;
+    }
+    const notes = form.get("weigh_in_notes");
+    if (typeof notes === "string") context.weigh_in_notes = notes;
 
     if (!Number.isFinite(weight) || weight <= 0) {
       await appAlert("Invalid Weight", "Please enter a valid body weight.", "warning");
@@ -121,17 +143,23 @@ export default function ProfilePage() {
       );
       return;
     }
+    const missing = missingWeighInConditions(context);
+    if (missing.length) {
+      await appAlert("Choose your weigh-in conditions", `Select an answer for ${missing.join(", ")}.`, "warning");
+      return;
+    }
 
     const draftLog: Omit<BodyWeightLog, "id"> = {
       date,
       logged_at: new Date(`${date}T12:00:00`).toISOString(),
       weight_kg: weight,
       body_fat_percent: bodyFat,
+      ...context,
     };
     weightOperation.current = true;
     setSavingWeight(true);
     try {
-      const result = await saveWebWeightLog(draftLog, log?.id);
+      const result = await saveWebWeightLog(userId, draftLog, log?.id);
       if (result?.existing) {
         setWeightEditor({ date, existing: result.existing });
         return;
@@ -162,7 +190,7 @@ export default function ProfilePage() {
       return;
     }
 
-    const savedHeight = await saveWebHeight(height);
+    const savedHeight = await saveWebHeight(height, userId);
     if (!savedHeight) {
       await appAlert(
         "Update Failed",
@@ -210,9 +238,8 @@ export default function ProfilePage() {
 
       <ReportTabs reports={(
         <div className="stack">
-          {syncState === "supabase" && (
-            <FitnessPhases weight={latestLog?.weight_kg} height={profile.height_cm} />
-          )}
+          <PersonalInformation userId={userId} />
+          {syncState === "supabase" && <FitnessPhases userId={userId} />}
 
           <div className="card stack">
             <div className="row between">
@@ -229,14 +256,19 @@ export default function ProfilePage() {
               <div className="stat">
                 <Ruler size={18} color="var(--primary)" />
                 <span>Height</span>
-                <strong>{formatNumber(profile.height_cm, " cm")}</strong>
+                <strong>{formatNumber(validHeight(profile.height_cm) ? profile.height_cm : null, " cm")}</strong>
                 <small className="faint">Used for indoor distance</small>
               </div>
               <div className="stat">
                 <span>Body Fat</span>
-                <strong>{formatNumber(latestLog?.body_fat_percent, "%")}</strong>
-                <small className="faint">Optional</small>
+                <strong>{formatNumber(latestFat?.body_fat_percent, "%")}</strong>
+                <small className="faint">{latestFat ? formatDate(latestFat.date) : "No log yet"}</small>
               </div>
+            </div>
+            <div className="stat">
+              <span>BMI</span>
+              <strong>{bmi === null ? "--" : `${bmi.toFixed(2)} kg/m²`}</strong>
+              <small className="faint">{BMI_NOTE}</small>
             </div>
             <div className="row responsive">
               <button className="button primary" onClick={() => setWeightEditor({ date: toDateKey() })} type="button">
@@ -280,7 +312,8 @@ export default function ProfilePage() {
             <RecordsTable label="Weight history" columns={["Date", "Weight", "Body fat", "Actions"]}>
               {paginatedWeightLogs.map((log) => (
                 <tr key={log.id}>
-                  <th scope="row">{formatDate(log.date)}</th>
+                  <th scope="row"><button type="button" className="record-link" aria-haspopup="dialog"
+                    aria-label={`View weigh-in for ${formatDate(log.date)}`} onClick={() => setWeightDetails(log)}>{formatDate(log.date)}</button></th>
                   <td>{log.weight_kg} kg</td>
                   <td>{log.body_fat_percent == null ? "Unavailable" : `${log.body_fat_percent}%`}</td>
                   <td>
@@ -301,6 +334,20 @@ export default function ProfilePage() {
           <Pagination page={safeWeightPage} totalPages={weightTotalPages} onPageChange={setWeightPage} />
         </section>
       )} />
+
+      {weightDetails && (
+        <Modal title="Weigh-in details" onClose={() => setWeightDetails(null)}>
+          <p className="muted">{formatDate(weightDetails.date)}</p>
+          <p>{weightDetails.weight_kg} kg{weightDetails.body_fat_percent == null ? "" : ` · ${weightDetails.body_fat_percent}% body fat`}</p>
+          {detailConditions.map(({ label, value }) => <p key={label}>{label} · {value}</p>)}
+          {weightDetails.weigh_in_notes && <div><strong>Additional notes</strong><p className="weigh-in-note">{weightDetails.weigh_in_notes}</p></div>}
+          {detailConditions.length === 0 && !weightDetails.weigh_in_notes && <p className="muted">No conditions recorded.</p>}
+          <button className="button update" type="button" onClick={() => {
+            setWeightEditor({ date: weightDetails.date, log: weightDetails });
+            setWeightDetails(null);
+          }}>Update weigh-in</button>
+        </Modal>
+      )}
 
       {weightEditor && (
         <Modal title={weightEditor.log ? "Update Weight" : "Log Weight"} onClose={() => { if (!weightOperation.current) setWeightEditor(null); }}>
@@ -328,6 +375,7 @@ export default function ProfilePage() {
                   <input className="input" defaultValue={weightEditor.log ? weightEditor.log.body_fat_percent ?? "" : latestLog?.body_fat_percent ?? ""}
                     id="body_fat_percent" min="0" max="100" name="body_fat_percent" step="0.01" type="number" disabled={savingWeight} />
                 </div>
+                <WeighInFields initial={weightEditor.log} disabled={savingWeight} />
                 <button className={weightEditor.log ? "button update" : "button primary"} type="submit" disabled={savingWeight || !weightEditor.date}>
                   {savingWeight ? "Saving?" : weightEditor.log ? "Save update" : "Save weight"}
                 </button>

@@ -368,7 +368,7 @@ export default function CardioReportsScreen() {
                 <ReportStat label="Time" value={formatTime(totalDuration)} />
                 <ReportStat
                   label="Calories"
-                  value={`${Math.round(totalCalories)} kcal`}
+                  value={filteredSessions.some((session) => session.calories_burned != null) ? `${Math.round(totalCalories)} kcal` : "—"}
                 />
               </View>
 

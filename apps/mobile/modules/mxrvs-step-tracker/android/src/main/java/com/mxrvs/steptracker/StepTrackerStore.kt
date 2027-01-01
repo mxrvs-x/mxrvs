@@ -13,6 +13,10 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 internal object StepTrackerStore {
+  @Volatile
+  var ownerRevision = 0
+    private set
+
   private const val PREFS = "mxrvs_native_step_tracker"
   private const val KEY_ENABLED = "tracking_enabled"
   private const val KEY_DATE = "activity_date"
@@ -30,6 +34,8 @@ internal object StepTrackerStore {
   private const val KEY_ACTIVITY_SAMPLE_AT = "activity_sample_at"
   private const val KEY_WALKING_SAMPLE_AT = "walking_sample_at"
   private const val KEY_ARCHIVED_ACTIVITIES = "archived_activities"
+  private const val KEY_OWNER = "activity_owner"
+  private const val KEY_OWNER_CHANGED_AT = "activity_owner_changed_at"
 
   private const val VEHICLE_STATE_MAX_AGE_MS = 5 * 60 * 1000L
   private const val VEHICLE_TRANSITION_MAX_AGE_MS = 15 * 60 * 1000L
@@ -65,6 +71,34 @@ internal object StepTrackerStore {
   }
 
   @Synchronized
+  fun setOwner(context: Context, owner: String?) {
+    val storage = prefs(context)
+    val previousOwner = storage.getString(KEY_OWNER, null)
+    if (previousOwner == owner) return
+
+    val storedDate = storage.getString(KEY_DATE, null)
+    val today = todayKey()
+    val editor = storage.edit()
+    if (previousOwner != null && storedDate != null) {
+      archiveStoredActivity(storage, storedDate)
+      editor.putString("checkpoint_date:$previousOwner", storedDate)
+        .putInt("checkpoint_steps:$previousOwner", storage.getInt(KEY_STEPS, 0))
+    }
+    val steps = if (owner != null && storage.getString("checkpoint_date:$owner", null) == today)
+      storage.getInt("checkpoint_steps:$owner", 0) else 0
+    editor.putString(KEY_OWNER, owner)
+      .putLong(KEY_OWNER_CHANGED_AT, System.currentTimeMillis())
+      .putString(KEY_DATE, today)
+      .putInt(KEY_STEPS, steps)
+      .remove(KEY_SENSOR_TOTAL)
+      .remove(KEY_SENSOR_TIME)
+      .remove(KEY_WEIGHT_KG)
+      .remove(KEY_HEIGHT_CM)
+      .commit()
+    ownerRevision++
+  }
+
+  @Synchronized
   fun recordSensorTotal(
     context: Context,
     sensorTotal: Int,
@@ -73,6 +107,7 @@ internal object StepTrackerStore {
   ): Int {
     val storage = prefs(context)
     val previousSensorTime = storage.getLong(KEY_SENSOR_TIME, 0L)
+    if (eventTimeMs < storage.getLong(KEY_OWNER_CHANGED_AT, 0L)) return 0
     if (eventTimeMs < previousSensorTime && previousSensorTime <= System.currentTimeMillis()) {
       return 0
     }
@@ -114,6 +149,7 @@ internal object StepTrackerStore {
     countSteps: Boolean = true
   ): Int {
     val storage = prefs(context)
+    if (eventTimeMs < storage.getLong(KEY_OWNER_CHANGED_AT, 0L)) return 0
     val today = todayKey()
     val eventDate = todayKey(Date(eventTimeMs))
     val storedDate = storage.getString(KEY_DATE, null)
@@ -225,21 +261,22 @@ internal object StepTrackerStore {
   }
 
   @Synchronized
-  fun archiveCurrentActivity(context: Context) {
+  fun archiveCurrentActivity(context: Context, owner: String) {
     val storage = prefs(context)
+    if (storage.getString(KEY_OWNER, null) != owner) return
     val storedDate = storage.getString(KEY_DATE, null) ?: return
     archiveStoredActivity(storage, storedDate)
   }
 
   @Synchronized
-  fun getArchivedActivities(context: Context): List<Map<String, Any>> {
+  fun getArchivedActivities(context: Context, owner: String): List<Map<String, Any>> {
     val stored = prefs(context).getString(KEY_ARCHIVED_ACTIVITIES, "[]") ?: "[]"
     val array = runCatching { JSONArray(stored) }.getOrElse { JSONArray() }
 
     return (0 until array.length()).mapNotNull { index ->
       val item = array.optJSONObject(index) ?: return@mapNotNull null
       val date = item.optString("activityDate")
-      if (date.isBlank()) return@mapNotNull null
+      if (item.optString("owner") != owner || date.isBlank()) return@mapNotNull null
 
       mapOf(
         "activityDate" to date,
@@ -251,7 +288,7 @@ internal object StepTrackerStore {
   }
 
   @Synchronized
-  fun removeArchivedActivity(context: Context, activityDate: String, syncedSteps: Int) {
+  fun removeArchivedActivity(context: Context, owner: String, activityDate: String, syncedSteps: Int) {
     val storage = prefs(context)
     val stored = storage.getString(KEY_ARCHIVED_ACTIVITIES, "[]") ?: "[]"
     val source = runCatching { JSONArray(stored) }.getOrElse { JSONArray() }
@@ -260,6 +297,7 @@ internal object StepTrackerStore {
     for (index in 0 until source.length()) {
       val item = source.optJSONObject(index) ?: continue
       if (
+        item.optString("owner") != owner ||
         item.optString("activityDate") != activityDate ||
         item.optInt("steps", 0) > syncedSteps
       ) {
@@ -271,6 +309,7 @@ internal object StepTrackerStore {
   }
 
   private fun archiveStoredActivity(storage: SharedPreferences, activityDate: String) {
+    val owner = storage.getString(KEY_OWNER, null) ?: return
     val steps = max(0, storage.getInt(KEY_STEPS, 0))
     val heightCm = storage.getFloat(KEY_HEIGHT_CM, 0f).toDouble().takeIf { it > 0 }
     val weightKg = storage.getFloat(KEY_WEIGHT_KG, 0f).toDouble().takeIf { it > 0 }
@@ -290,11 +329,12 @@ internal object StepTrackerStore {
     // final counter value observed at rollover.
     for (index in 0 until source.length()) {
       val item = source.optJSONObject(index) ?: continue
-      if (item.optString("activityDate") != activityDate) next.put(item)
+      if (item.optString("owner") != owner || item.optString("activityDate") != activityDate) next.put(item)
     }
 
     next.put(
       JSONObject()
+        .put("owner", owner)
         .put("activityDate", activityDate)
         .put("steps", steps)
         .put("durationSeconds", durationSeconds)
@@ -303,6 +343,7 @@ internal object StepTrackerStore {
     storage.edit().putString(KEY_ARCHIVED_ACTIVITIES, next.toString()).apply()
   }
 
+  @Synchronized
   fun snapshot(context: Context): Map<String, Any?> {
     val storage = prefs(context)
     val steps = getSteps(context)

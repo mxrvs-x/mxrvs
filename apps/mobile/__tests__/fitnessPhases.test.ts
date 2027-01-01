@@ -9,10 +9,15 @@ test("phase changes adjust calories while maintenance uses estimated expenditure
   expect(maintain.maintenance).toBe(2826);
   expect(cut.targets.target_calories).toBeLessThan(maintain.targets.target_calories);
   expect(bulk.targets.target_calories).toBeGreaterThan(maintain.targets.target_calories);
-  for (const { targets } of [cut, maintain, bulk]) {
-    expect(targets.target_protein_g * 4 / targets.target_calories).toBeCloseTo(0.25, 4);
-    expect(targets.target_carbs_g * 4 / targets.target_calories).toBeCloseTo(0.5, 4);
-    expect(targets.target_fat_g * 9 / targets.target_calories).toBeCloseTo(0.25, 4);
+  const lean = calculateTargets({ ...inputs, phase: "lean_bulking" });
+  const recomp = calculateTargets({ ...inputs, phase: "recomposition" });
+  expect(maintain.targets.target_calories).toBe(recomp.targets.target_calories);
+  expect(lean.targets.target_calories).toBeGreaterThan(maintain.targets.target_calories);
+  expect(lean.targets.target_calories).toBeLessThan(bulk.targets.target_calories);
+  expect(cut.targets.target_protein_g).toBeGreaterThan(maintain.targets.target_protein_g);
+  for (const { targets, macroPlan } of [cut, maintain, bulk, lean, recomp]) {
+    expect(Math.abs(targets.target_protein_g * 4 + targets.target_carbs_g * 4 + targets.target_fat_g * 9 - targets.target_calories)).toBeLessThan(0.09);
+    expect(macroPlan.difference).toBeCloseTo(0, 9);
   }
 });
 

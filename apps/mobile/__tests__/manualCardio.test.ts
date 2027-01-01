@@ -6,12 +6,10 @@ const validInput = {
   distanceKm: "3.25",
   durationMinutes: "40",
   steps: "4200",
-  caloriesBurned: "",
-  weightKg: 70,
 };
 
 describe("manual cardio entry", () => {
-  it("normalizes a manual walking session and estimates calories", () => {
+  it("normalizes a manual walking session for submission", () => {
     expect(parseManualCardioEntry(validInput)).toEqual({
       entry: {
         sessionDate: "2026-11-24",
@@ -19,20 +17,9 @@ describe("manual cardio entry", () => {
         distanceKm: 3.25,
         durationSeconds: 2400,
         steps: 4200,
-        caloriesBurned: 114,
       },
       error: null,
     });
-  });
-
-  it("uses manually entered calories for a running session", () => {
-    const result = parseManualCardioEntry({
-      ...validInput,
-      cardioType: "running",
-      caloriesBurned: "320.4",
-    });
-
-    expect(result.entry?.caloriesBurned).toBe(320);
   });
 
   it("rejects an impossible calendar date", () => {

@@ -1,3 +1,4 @@
+import { calculateSessionCalories, sessionCaloriesLabel } from "@/lib/sessionEnergy";
 import { KeyboardFormInput as TextInput } from "@/components/KeyboardForm";
 import CardioFinishSheet from "@/components/CardioFinishSheet";
 import ThemedAlert from "@/components/ThemedAlert";
@@ -19,6 +20,7 @@ import {
 } from "@/lib/backgroundCardioLocation";
 import {
   cacheOfflineBodyWeightKg,
+  estimateCardioSubmission,
   getOfflineBodyWeightKg,
   isOnline,
   resolveCardioUserId,
@@ -91,6 +93,7 @@ const runSubscribers = new Set<() => void>();
 let timerRef: ReturnType<typeof setInterval> | null = null;
 let watchRef: Location.LocationSubscription | null = null;
 let stopStepCounterRef: (() => void) | null = null;
+let stepCounterVersion = 0;
 let stopVehicleActivityRef: (() => void) | null = null;
 
 let lastPointRef: RoutePoint | null = null;
@@ -303,6 +306,7 @@ function stopWatchers() {
 
   stopStepCounterRef?.();
   stopStepCounterRef = null;
+  stepCounterVersion += 1;
 
   stopVehicleActivityRef?.();
   stopVehicleActivityRef = null;
@@ -533,10 +537,11 @@ export default function RunScreen() {
     return (distanceKm / (session.seconds / 3600)).toFixed(1);
   }
 
-  function estimateCalories(distanceKm = displayDistanceKm) {
-    if (!bodyWeight) return 0;
-
-    return Math.round(bodyWeight * distanceKm * 1.0);
+  function previewCalories(distanceKm = displayDistanceKm) {
+    const calories = calculateSessionCalories({
+      kind: "running", date: toLocalDateKey(), durationSeconds: session.seconds, distanceKm,
+    }, bodyWeight);
+    return calories === null ? "—" : `${calories} kcal`;
   }
 
   function distanceQualityText() {
@@ -553,7 +558,7 @@ export default function RunScreen() {
         return "Add a saved height to estimate treadmill distance from sensor steps.";
       }
 
-      return "Distance estimated from sensor steps and your height. You can correct it before saving.";
+      return "Keep mxrvs open and carry your phone in a pocket to detect lighter steps. You can correct the estimated distance before saving.";
     }
 
     if (!session.gpsReady) {
@@ -591,14 +596,14 @@ export default function RunScreen() {
   }
 
   async function startRunning() {
-    const permissions = await requestFitnessPermissions();
+    const currentSource = getRunSession().runSource;
+    const indoor = currentSource === "treadmill";
+    const permissions = await requestFitnessPermissions({ indoorCardio: indoor });
     setLocationPermissionGranted(permissions.locationGranted);
 
     if (!permissions.allGranted) {
       return;
     }
-
-    const currentSource = getRunSession().runSource;
 
     resetSession();
 
@@ -612,15 +617,19 @@ export default function RunScreen() {
 
     startTimer();
 
-    inVehicleRef = getVehicleActivitySnapshot();
-    stopVehicleActivityRef = subscribeVehicleActivity((nextInVehicle) => {
-      inVehicleRef = nextInVehicle;
-      lastPointRef = null;
-      setRunSession({ inVehicle: nextInVehicle });
-    });
+    if (!indoor) {
+      inVehicleRef = getVehicleActivitySnapshot();
+      stopVehicleActivityRef = subscribeVehicleActivity((nextInVehicle) => {
+        inVehicleRef = nextInVehicle;
+        lastPointRef = null;
+        setRunSession({ inVehicle: nextInVehicle });
+      });
+    }
 
+    const version = ++stepCounterVersion;
     try {
-      stopStepCounterRef = await startCardioStepCounter((delta) => {
+      const stopCounter = await startCardioStepCounter((delta) => {
+        if (version !== stepCounterVersion) return;
         const current = getRunSession();
         if (!current.tracking || current.isPaused || inVehicleRef) return;
 
@@ -628,12 +637,20 @@ export default function RunScreen() {
           ...prev,
           steps: prev.steps + delta,
         }));
+      }, {
+        indoor,
+        activeSince: () => getRunSession().startedAtMs,
       });
+      if (version !== stepCounterVersion) {
+        stopCounter();
+        return;
+      }
+      stopStepCounterRef = stopCounter;
     } catch (error) {
       console.log("Start run pedometer error:", error);
     }
 
-    if (currentSource === "treadmill") return;
+    if (indoor || version !== stepCounterVersion) return;
 
     try {
       const current = await Location.getCurrentPositionAsync({
@@ -777,7 +794,7 @@ export default function RunScreen() {
         distance_km: Number(finalDistanceKm.toFixed(3)),
         duration_seconds: current.seconds,
         steps: current.steps,
-        calories_burned: estimateCalories(finalDistanceKm),
+        calories_burned: null as number | null,
         avg_heart_rate: null,
         notes: notes || null,
         route: current.runSource === "outdoor" ? current.route : null,
@@ -807,6 +824,7 @@ export default function RunScreen() {
         return;
       }
 
+      payload.calories_burned = await estimateCardioSubmission(payload);
       const { error } = await supabase.from("cardio_sessions").insert(payload);
 
       if (error) {
@@ -838,7 +856,7 @@ export default function RunScreen() {
 
       showAlert({
         title: "Saved",
-        message: "Run saved successfully.",
+        message: sessionCaloriesLabel(payload.calories_burned),
         onConfirm: () => router.back(),
       });
     } catch (error) {
@@ -1052,8 +1070,8 @@ export default function RunScreen() {
             <View style={{ flexDirection: "row", gap: 12, marginTop: 12 }}>
               <StatBox
                 theme={theme}
-                label="Calories"
-                value={`${estimateCalories()} kcal`}
+                label="Est. active calories"
+                value={previewCalories()}
               />
               <StatBox
                 theme={theme}
@@ -1202,10 +1220,8 @@ export default function RunScreen() {
               <View style={{ flexDirection: "row", gap: 12, marginTop: 12 }}>
                 <StatBox
                   theme={theme}
-                  label="Calories"
-                  value={`${estimateCalories(
-                    Number(manualDistanceKm || displayDistanceKm),
-                  )} kcal`}
+                  label="Est. active calories"
+                  value={previewCalories(Number(manualDistanceKm || displayDistanceKm))}
                 />
                 <StatBox
                   theme={theme}

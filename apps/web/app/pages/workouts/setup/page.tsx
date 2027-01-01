@@ -5,6 +5,8 @@ import { ExerciseCoverageChart } from "@/app/components/LogReportChart";
 import Pagination from "@/app/components/Pagination";
 import RecordsTable from "@/app/components/RecordsTable";
 import ReportTabs from "@/app/components/ReportTabs";
+import WorkoutTrackingFields from "@/app/components/WorkoutTrackingFields";
+import { normalizeTracking, type SetTrackingConfig } from "../../../../../mobile/lib/workoutSetTracking";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { History, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import {
@@ -18,7 +20,7 @@ import {
 import {
   deleteWebExercise,
   dedupeWebExercises,
-  loadWebWorkouts,
+  loadWebExercises,
   saveWebExercise,
   type SyncState,
 } from "@/lib/webData";
@@ -29,6 +31,7 @@ type ExerciseForm = {
   name: string;
   muscle_group: MuscleGroup;
   is_compound: boolean;
+  tracking?: SetTrackingConfig | null;
 };
 
 const emptyExerciseForm: ExerciseForm = {
@@ -48,7 +51,7 @@ export default function WorkoutSetupPage() {
   useEffect(() => {
     let active = true;
 
-    loadWebWorkouts().then((data) => {
+    loadWebExercises().then((data) => {
       if (!active) return;
       if (!data) {
         void appAlert(
@@ -58,7 +61,7 @@ export default function WorkoutSetupPage() {
         );
         return;
       }
-      setExercises(data.exercises);
+      setExercises(data);
       setSyncState("supabase");
     });
 
@@ -107,9 +110,9 @@ export default function WorkoutSetupPage() {
       setExercises((current) => dedupeWebExercises([...current, savedExercise]));
     }
 
-    const refreshed = await loadWebWorkouts();
+    const refreshed = await loadWebExercises();
     if (refreshed) {
-      setExercises(refreshed.exercises);
+      setExercises(refreshed);
     }
 
     setExerciseForm(null);
@@ -268,6 +271,8 @@ export default function WorkoutSetupPage() {
               />
               Compound movement
             </label>
+            <WorkoutTrackingFields config={normalizeTracking(exerciseForm.tracking)}
+              onChange={(tracking) => setExerciseForm({ ...exerciseForm, tracking })} />
             <button className={exerciseForm.id ? "button update" : "button primary"} type="submit">
               Save Exercise
             </button>

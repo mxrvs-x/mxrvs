@@ -1,16 +1,21 @@
+import { mobileAssistantEndpoint } from "@/lib/assistantEndpoint";
 import DateTimeField from "@/components/DateTimeField";
+import { MacroBreakdown, MacroPlanFields } from "@/components/MacroPlan";
+import { useMacroPlanner } from "@/lib/useMacroPlanner";
 import { KeyboardFormInput, KeyboardFormScrollView } from "@/components/KeyboardForm";
-import { ACTIVITY_LEVELS, calculateTargets, estimatedPhaseDraft, phaseDraft, PHASE_LABELS, TARGET_FIELDS,
-  type FitnessPhase, type PhaseDraft, type PhaseKind } from "@/lib/fitnessPhases";
+import { ACTIVITY_LEVELS, phaseCalculationSummary, phaseDraft, PHASE_LABELS, TARGET_FIELDS,
+  type FitnessPhase, type PhaseCalculationSnapshot, type PhaseDraft, type PhaseKind } from "@/lib/fitnessPhases";
 import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/lib/theme";
 import { useFitnessPhases } from "@/lib/useFitnessPhases";
+import { usePhaseCalculator } from "@/lib/usePhaseCalculator";
+import { describeBodyComposition, describeFitnessActivity, describeObservedMaintenance, fitnessMacroContext } from "@/lib/personalFitnessData";
 import { useIsFocused } from "expo-router";
 import { useEffect, useState } from "react";
 import { AppState, Keyboard, KeyboardAvoidingView, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-export default function FitnessPhases({ weight, height }: { weight?: number | null; height?: number | null }) {
+export default function FitnessPhases({ userId }: { userId: string }) {
   const { colors } = useTheme();
   const focused = useIsFocused();
   const { rows, current, today, loading, saving, error, refresh, save } = useFitnessPhases(supabase, focused);
@@ -47,16 +52,18 @@ export default function FitnessPhases({ weight, height }: { weight?: number | nu
               </View>
             ))}
           </View>
+          {current.calculation_snapshot && <Text style={{ color: colors.textMuted }}>{phaseCalculationSummary(current.calculation_snapshot)}</Text>}
           <Action label="Edit current phase" onPress={() => setEditor({ row: current })} />
         </>
       )}
-      {editor && <PhaseEditor row={editor.row} weight={weight} height={height} saving={saving} save={save} close={() => setEditor(null)} />}
+      {editor && <PhaseEditor row={editor.row} userId={userId} saving={saving} save={save} close={() => setEditor(null)} />}
       {otherPhases.length > 0 && <Action label={history ? "Hide other phases" : "Show other phases"} onPress={() => setHistory(!history)} />}
       {history && otherPhases.map((row) => (
         <View key={row.id} style={[styles.pastPhase, { borderColor: colors.border }]}>
           <Text style={[styles.strong, { color: colors.text }]}>{PHASE_LABELS[row.phase]} · {row.start_date > today ? "Scheduled" : "Past"}</Text>
           <Text style={{ color: colors.textMuted }}>{row.start_date} · Target end {row.target_end_date}</Text>
           <Text style={{ color: colors.textMuted }}>{TARGET_FIELDS.map(({ key, label, unit }) => `${label} ${row[key]} ${unit}`).join(" · ")}</Text>
+          {row.calculation_snapshot && <Text style={{ color: colors.textMuted }}>{phaseCalculationSummary(row.calculation_snapshot)}</Text>}
           <Action label="Edit phase" onPress={() => setEditor({ row })} />
         </View>
       ))}
@@ -64,28 +71,47 @@ export default function FitnessPhases({ weight, height }: { weight?: number | nu
   );
 }
 
-function PhaseEditor({ row, weight, height, saving, save, close }: {
-  row?: FitnessPhase; weight?: number | null; height?: number | null; saving: boolean;
-  save: (draft: PhaseDraft, id?: string) => Promise<boolean>; close: () => void;
+function PhaseEditor({ row, userId, saving, save, close }: {
+  row?: FitnessPhase; userId: string; saving: boolean;
+  save: (draft: PhaseDraft, id?: string, snapshot?: PhaseCalculationSnapshot) => Promise<boolean>; close: () => void;
 }) {
   const { colors } = useTheme();
   const [draft, setDraft] = useState(() => phaseDraft(row));
-  const [inputs, setInputs] = useState({ weight: String(weight ?? ""), height: String(height ?? ""), age: "", sex: "", activity: "" });
+  const calculatorData = usePhaseCalculator(supabase, userId, mobileAssistantEndpoint());
+  const { inputs, profile, activity, observed, missing, loading, profileError, retry, heraBusy, heraError } = calculatorData;
+  const planner = useMacroPlanner(row, draft, setDraft, {
+    ...fitnessMacroContext(profile, activity, Number(inputs.weight) || null),
+    age: inputs.age.trim() ? Number(inputs.age) : null,
+  });
+  function setInput(key: keyof typeof inputs, value: string) {
+    calculatorData.edit(key, value);
+    setEstimate(undefined);
+  }
   const [calculator, setCalculator] = useState(false);
-  const [estimate, setEstimate] = useState<number>();
+  const [estimate, setEstimate] = useState<ReturnType<typeof calculatorData.estimate>>();
   const [error, setError] = useState("");
 
   function calculate() {
     setError("");
     setEstimate(undefined);
     try {
-      const result = calculateTargets({ ...inputs, phase: draft.phase });
-      setEstimate(result.maintenance);
-      setDraft(estimatedPhaseDraft(draft, result.targets));
+      setEstimate(calculatorData.estimate(draft.phase));
       Keyboard.dismiss();
     } catch (problem) {
       setError((problem as Error).message);
     }
+  }
+
+  async function askHera() {
+    setEstimate(undefined);
+    setError("");
+    const suggestion = await calculatorData.estimateWithHera(draft.phase);
+    if (suggestion) setEstimate(suggestion);
+  }
+
+  function applyEstimate() {
+    if (!estimate) return;
+    planner.applyEstimate(estimate);
   }
 
   function dismiss() {
@@ -97,7 +123,8 @@ function PhaseEditor({ row, weight, height, saving, save, close }: {
   async function submit() {
     setError("");
     try {
-      if (await save(draft, row?.id)) {
+      const prepared = planner.prepareSave();
+      if (await save(prepared.draft, row?.id, prepared.snapshot)) {
         Keyboard.dismiss();
         close();
       }
@@ -105,6 +132,19 @@ function PhaseEditor({ row, weight, height, saving, save, close }: {
       setError((problem as Error).message);
     }
   }
+
+  const targetPreview = estimate && (
+    <View style={{ gap: 8 }}>
+      <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>{estimate.snapshot.equation} · BMR {estimate.bmr.toLocaleString()} kcal/day × {estimate.multiplier} · Estimated TDEE {estimate.maintenance.toLocaleString()} kcal/day</Text>
+      <Text style={{ color: colors.textMuted }}>Suggested target {estimate.targets.target_calories.toLocaleString()} kcal/day.{estimate.snapshot.temporary_inputs.length ? ` Temporary inputs: ${estimate.snapshot.temporary_inputs.join(", ")}.` : ""}</Text>
+      {estimate.assessment && <>
+        <Text style={{ color: colors.text }}>{estimate.assessment.explanation}</Text>
+        <Text style={{ color: colors.textMuted }}>{estimate.assessment.activitySummary}</Text>
+      </>}
+      <MacroBreakdown plan={estimate.macroPlan} />
+      <Action label="Apply suggested targets" disabled={saving || heraBusy} onPress={applyEstimate} />
+    </View>
+  );
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={dismiss}>
@@ -116,36 +156,49 @@ function PhaseEditor({ row, weight, height, saving, save, close }: {
               <Text style={{ color: colors.textMuted }}>HERA uses the latest phase that has started. The target end date is a planning milestone.</Text>
               <View style={styles.row}>
                 {Object.entries(PHASE_LABELS).map(([key, label]) => (
-                  <Action key={key} label={label} selected={draft.phase === key} disabled={saving}
+                  <Action key={key} label={label} selected={draft.phase === key} disabled={saving || heraBusy}
                     onPress={() => { setDraft({ ...draft, phase: key as PhaseKind }); setEstimate(undefined); }} />
                 ))}
               </View>
               <DateTimeField label="Start date" value={draft.start_date} onChange={(start_date) => setDraft({ ...draft, start_date })} disabled={saving} />
               <DateTimeField label="Target end date" value={draft.target_end_date} onChange={(target_end_date) => setDraft({ ...draft, target_end_date })} minimumDate={draft.start_date} disabled={saving} />
-              <Action label={calculator ? "Hide calculator" : "Calculate daily targets"} disabled={saving} onPress={() => setCalculator(!calculator)} />
+              <Action label={heraBusy ? "HERA is reviewing activity…" : "Estimate with HERA"} disabled={saving || heraBusy} onPress={() => void askHera()} />
+              {heraError ? <Text accessibilityRole="alert" style={{ color: colors.danger }}>{heraError}</Text> : null}
+              {estimate?.assessment && targetPreview}
+              <Action label={calculator ? "Hide calculator" : "Manual calculator"} disabled={saving} onPress={() => setCalculator(!calculator)} />
               {calculator && (
                 <View style={[styles.pastPhase, { borderColor: colors.border }]}>
-                  {([["weight", "Weight (kg)"], ["height", "Height (cm)"], ["age", "Age"]] as const).map(([key, label]) => (
-                    <Field key={key} label={label} value={inputs[key]} onChange={(value) => setInputs({ ...inputs, [key]: value })} disabled={saving} />
+                  {loading && <Text style={{ color: colors.textMuted }}>Loading current measurements…</Text>}
+                  {profileError && <View style={styles.row}>
+                    <Text style={{ color: colors.danger }} accessibilityRole="alert">Couldn’t refresh the profile. You can retry or enter targets manually.</Text>
+                    <Action label="Retry profile" onPress={retry} />
+                  </View>}
+                  {!loading && !profileError && missing.length > 0 && <>
+                    <Text style={{ color: colors.textMuted }}>Missing profile inputs · {missing.join(", ")}. Complete Personal Information or Body Stats, enter values for this estimate, or set targets manually.</Text>
+                    <Action label="Back to Profile" disabled={saving} onPress={dismiss} />
+                  </>}
+                  {profile?.bmi != null && <Text style={{ color: colors.textMuted }}>Latest BMI {profile.bmi.toFixed(2)}.</Text>}
+                  {activity && <Text style={{ color: colors.textMuted }}>{describeFitnessActivity(activity)}</Text>}
+                  {observed && <Text style={{ color: colors.textMuted }}>{describeObservedMaintenance(observed)}</Text>}
+                  {([["weight", "Weight for BMR (kg)"], ["height", "Height (cm)"], ["age", "Age"]] as const).map(([key, label]) => (
+                    <Field key={key} label={label} value={inputs[key]} onChange={(value) => setInput(key, value)} disabled={saving} />
                   ))}
                   <Text style={[styles.strong, { color: colors.text }]}>Sex used by formula</Text>
                   <View style={styles.row}>
                     {(["female", "male"] as const).map((sex) => (
-                      <Action key={sex} label={sex === "female" ? "Female" : "Male"} selected={inputs.sex === sex} disabled={saving} onPress={() => setInputs({ ...inputs, sex })} />
+                      <Action key={sex} label={sex === "female" ? "Female" : "Male"} selected={inputs.sex === sex} disabled={saving} onPress={() => setInput("sex", sex)} />
                     ))}
                   </View>
                   <Text style={[styles.strong, { color: colors.text }]}>Activity level</Text>
                   {ACTIVITY_LEVELS.map(({ label, factor }) => (
-                    <Action key={factor} label={label} selected={inputs.activity === String(factor)} disabled={saving} onPress={() => setInputs({ ...inputs, activity: String(factor) })} />
+                    <Action key={factor} label={label} selected={inputs.activity === String(factor)} disabled={saving} onPress={() => setInput("activity", String(factor))} />
                   ))}
-                  <Text style={{ color: colors.textMuted }}>The estimate splits calories into 25% protein, 50% carbs, and 25% fat. You can edit the targets before saving.</Text>
-                  <Action label="Fill targets from estimate" disabled={saving} onPress={calculate} />
-                  {estimate !== undefined && <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>Estimated maintenance {estimate.toLocaleString()} kcal/day</Text>}
+                  <Action label="Estimate daily targets" disabled={saving || loading || heraBusy} onPress={calculate} />
+                  {estimate && !estimate.assessment && targetPreview}
                 </View>
               )}
-              {TARGET_FIELDS.map(({ key, label, unit }) => (
-                <Field key={key} label={`${label} (${unit}/day)`} value={draft[key]} onChange={(value) => setDraft({ ...draft, [key]: value })} disabled={saving} />
-              ))}
+              {profile && <Text style={{ color: colors.textMuted }}>{describeBodyComposition(profile)}</Text>}
+              <MacroPlanFields draft={draft} planner={planner} disabled={saving} />
               {error ? <Text accessibilityRole="alert" style={{ color: colors.danger }}>{error}</Text> : null}
               <View style={styles.row}>
                 <Action label={saving ? "Saving…" : "Save phase"} primary disabled={saving} onPress={() => void submit()} />

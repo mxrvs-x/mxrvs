@@ -1,4 +1,5 @@
 import ExportBackgroundPicker from "@/components/ExportBackgroundPicker";
+import ExerciseSessionModal, { type CompletedSet } from "@/components/ExerciseSessionModal";
 import ThemedAlert from "@/components/ThemedAlert";
 import {
   recoveryCheckInLines,
@@ -7,6 +8,8 @@ import {
 } from "@/lib/recoveryCheckIn";
 import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/lib/theme";
+import { updateTrackedWorkoutSet } from "@/lib/workoutSetData";
+import { describeWorkoutSet, setVolumeKg, workoutVolumeKg, type SetTracking } from "@/lib/workoutSetTracking";
 import {
   formatMuscleGroup,
   formatWorkoutType,
@@ -41,6 +44,7 @@ type Workout = RecoveryCheckIn & {
   workout_type: WorkoutType;
   notes: string | null;
   duration_minutes: number | null;
+  calories_burned?: number | null;
   created_at: string;
 };
 
@@ -51,6 +55,7 @@ type WorkoutSet = {
   set_number: number;
   reps: number;
   weight_kg: number;
+  set_tracking?: SetTracking | null;
   rest_seconds: number | null;
 };
 
@@ -97,7 +102,7 @@ function hasExportableSet(set: DisplaySet) {
 function groupWorkoutSets(sets: DisplaySet[]): GroupedExercise[] {
   const grouped = sets.reduce<Record<string, GroupedExercise>>(
     (acc, set) => {
-      const volume = Number(set.reps || 0) * Number(set.weight_kg || 0);
+      const volume = setVolumeKg(set);
 
       if (!acc[set.exercise_id]) {
         acc[set.exercise_id] = {
@@ -145,6 +150,13 @@ export default function WorkoutDetailsScreen() {
   const [deleting, setDeleting] = useState(false);
   const [workout, setWorkout] = useState<Workout | null>(null);
   const [sets, setSets] = useState<DisplaySet[]>([]);
+  const [editing, setEditing] = useState<DisplaySet>();
+  const [savingSet, setSavingSet] = useState(false);
+  const [setSaveError, setSetSaveError] = useState("");
+  const setSaveLock = useRef(false);
+  const editingExercise = useMemo(() => editing
+    ? { id: editing.exercise_id, name: editing.exercise_name, tracking: editing.set_tracking }
+    : null, [editing]);
   const [exportBackgroundUri, setExportBackgroundUri] = useState<string | null>(
     null,
   );
@@ -165,9 +177,7 @@ export default function WorkoutDetailsScreen() {
 
   const exportSets = useMemo(() => sets.filter(hasExportableSet), [sets]);
 
-  const exportTotalVolume = exportSets.reduce((sum, set) => {
-    return sum + Number(set.reps || 0) * Number(set.weight_kg || 0);
-  }, 0);
+  const exportTotalVolume = workoutVolumeKg(exportSets);
 
   const exportTotalReps = exportSets.reduce((sum, set) => {
     return sum + Number(set.reps || 0);
@@ -226,6 +236,7 @@ export default function WorkoutDetailsScreen() {
       `Exercises: ${exportExerciseCount}`,
     ];
 
+    if (workout.calories_burned != null) lines.push(`Estimated active calories: ${workout.calories_burned} kcal`);
     if (workout.duration_minutes) {
       lines.push(`Duration: ${workout.duration_minutes} min`);
     }
@@ -253,12 +264,10 @@ export default function WorkoutDetailsScreen() {
         );
 
         exercise.sets.forEach((set) => {
-          const setVolume = Number(set.reps || 0) * Number(set.weight_kg || 0);
+          const setVolume = setVolumeKg(set);
 
           lines.push(
-            `- Set ${set.set_number}: ${set.reps} reps x ${
-              set.weight_kg
-            } kg (${setVolume.toLocaleString()} kg volume)`,
+            `- Set ${set.set_number} · ${describeWorkoutSet(set)} (${setVolume.toLocaleString()} kg volume)`,
           );
         });
       });
@@ -420,6 +429,28 @@ export default function WorkoutDetailsScreen() {
         message: "Something went wrong while exporting workout summary.",
         danger: true,
       });
+    }
+  }
+
+  async function saveEditedSet(set: CompletedSet) {
+    if (!editing || !workout || setSaveLock.current) return;
+    setSaveLock.current = true;
+    setSavingSet(true);
+    setSetSaveError("");
+    const values = { reps: Number(set.reps), weight_kg: Number(set.weight_kg), rest_seconds: set.rest_seconds ? Number(set.rest_seconds) : null,
+      set_tracking: set.set_tracking };
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session || !(await updateTrackedWorkoutSet(supabase, session.user.id, workout.id, editing.id, values))) {
+        throw new Error();
+      }
+      setSets((current) => current.map((row) => row.id === editing.id ? { ...row, ...values } : row));
+      setEditing(undefined);
+    } catch {
+      setSetSaveError("Could not save the set. Try again.");
+    } finally {
+      setSaveLock.current = false;
+      setSavingSet(false);
     }
   }
 
@@ -783,6 +814,11 @@ export default function WorkoutDetailsScreen() {
                     >
                       {formatDate(workout.workout_date)}
                     </Text>
+                    {workout.calories_burned != null && (
+                      <Text style={{ color: exportBackgroundUri ? "#FFFFFF" : theme.colors.textMuted, marginTop: 4 }}>
+                        Estimated active calories · {workout.calories_burned} kcal
+                      </Text>
+                    )}
                   </View>
 
                   <Text
@@ -951,7 +987,7 @@ export default function WorkoutDetailsScreen() {
                       <View style={{ marginTop: 12, gap: 8 }}>
                         {exercise.sets.map((set) => {
                           const setVolume =
-                            Number(set.reps || 0) * Number(set.weight_kg || 0);
+                            setVolumeKg(set);
 
                           return (
                             <View
@@ -983,7 +1019,7 @@ export default function WorkoutDetailsScreen() {
                                   flex: 1,
                                 }}
                               >
-                                {set.reps} reps × {set.weight_kg} kg
+                                {describeWorkoutSet(set)}
                               </Text>
 
                               <Text
@@ -1120,26 +1156,36 @@ export default function WorkoutDetailsScreen() {
                 {formatMuscleGroup(item.muscle_group)} ? {item.totalVolume.toLocaleString()} kg volume
               </Text>
               <View style={reviewStyles.setRow} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-                {["Set", "Reps", "Weight", "Rest"].map((label) => (
+                {["Set", "Reps and load", "Rest"].map((label) => (
                   <Text key={label} style={[reviewStyles.setCell, { color: theme.colors.textMuted }]}>{label}</Text>
                 ))}
               </View>
               {item.sets.map((set) => (
-                <View
-                  key={set.id}
-                  accessible
-                  accessibilityLabel={`Set ${set.set_number}, ${set.reps} reps, ${set.weight_kg} kilograms${set.rest_seconds ? `, rest ${set.rest_seconds} seconds` : ""}`}
-                  style={[reviewStyles.setRow, { borderTopWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border }]}
-                >
-                  {[set.set_number, set.reps, `${set.weight_kg} kg`, formatRest(set.rest_seconds)].map((value, index) => (
-                    <Text key={index} style={[reviewStyles.setCell, { color: theme.colors.text }]}>{value}</Text>
-                  ))}
+                <View key={set.id} style={{ borderTopWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border }}>
+                  <View style={reviewStyles.setRow}>
+                    <Text style={{ color: theme.colors.text }}>{set.set_number}</Text>
+                    <Text style={{ color: theme.colors.text, flex: 1 }}>
+                      {describeWorkoutSet(set)}{!set.set_tracking && " · Legacy logging"}
+                    </Text>
+                    <Text style={{ color: theme.colors.text }}>{formatRest(set.rest_seconds)}</Text>
+                  </View>
+                  {set.set_tracking?.version === 1 && (
+                    <Pressable accessibilityRole="button" accessibilityLabel={`Edit ${set.exercise_name} set ${set.set_number}`}
+                      onPress={() => { setSetSaveError(""); setEditing(set); }}
+                      style={{ minHeight: 44, justifyContent: "center", alignSelf: "flex-end", paddingHorizontal: 12 }}>
+                      <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>Edit</Text>
+                    </Pressable>
+                  )}
                 </View>
               ))}
             </View>
           )}
         />
 
+        {editing && <ExerciseSessionModal visible exercise={editingExercise} initialSet={editing} saving={savingSet}
+          saveError={setSaveError} startingSetNumber={editing.set_number} nextSetNumber={editing.set_number}
+          isResting={false} restRemaining={0} onClose={() => { if (!setSaveLock.current) setEditing(undefined); }}
+          onSkipRest={() => undefined} onCompleteSet={(set) => void saveEditedSet(set)} />}
         {themedAlert}
       </View>
     </>
