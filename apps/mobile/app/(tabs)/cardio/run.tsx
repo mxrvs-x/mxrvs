@@ -93,6 +93,7 @@ const runSubscribers = new Set<() => void>();
 let timerRef: ReturnType<typeof setInterval> | null = null;
 let watchRef: Location.LocationSubscription | null = null;
 let stopStepCounterRef: (() => void) | null = null;
+let stepCounterVersion = 0;
 let stopVehicleActivityRef: (() => void) | null = null;
 
 let lastPointRef: RoutePoint | null = null;
@@ -305,6 +306,7 @@ function stopWatchers() {
 
   stopStepCounterRef?.();
   stopStepCounterRef = null;
+  stepCounterVersion += 1;
 
   stopVehicleActivityRef?.();
   stopVehicleActivityRef = null;
@@ -556,7 +558,7 @@ export default function RunScreen() {
         return "Add a saved height to estimate treadmill distance from sensor steps.";
       }
 
-      return "Distance estimated from sensor steps and your height. You can correct it before saving.";
+      return "Keep mxrvs open and carry your phone in a pocket to detect lighter steps. You can correct the estimated distance before saving.";
     }
 
     if (!session.gpsReady) {
@@ -594,14 +596,14 @@ export default function RunScreen() {
   }
 
   async function startRunning() {
-    const permissions = await requestFitnessPermissions();
+    const currentSource = getRunSession().runSource;
+    const indoor = currentSource === "treadmill";
+    const permissions = await requestFitnessPermissions({ indoorCardio: indoor });
     setLocationPermissionGranted(permissions.locationGranted);
 
     if (!permissions.allGranted) {
       return;
     }
-
-    const currentSource = getRunSession().runSource;
 
     resetSession();
 
@@ -615,15 +617,19 @@ export default function RunScreen() {
 
     startTimer();
 
-    inVehicleRef = getVehicleActivitySnapshot();
-    stopVehicleActivityRef = subscribeVehicleActivity((nextInVehicle) => {
-      inVehicleRef = nextInVehicle;
-      lastPointRef = null;
-      setRunSession({ inVehicle: nextInVehicle });
-    });
+    if (!indoor) {
+      inVehicleRef = getVehicleActivitySnapshot();
+      stopVehicleActivityRef = subscribeVehicleActivity((nextInVehicle) => {
+        inVehicleRef = nextInVehicle;
+        lastPointRef = null;
+        setRunSession({ inVehicle: nextInVehicle });
+      });
+    }
 
+    const version = ++stepCounterVersion;
     try {
-      stopStepCounterRef = await startCardioStepCounter((delta) => {
+      const stopCounter = await startCardioStepCounter((delta) => {
+        if (version !== stepCounterVersion) return;
         const current = getRunSession();
         if (!current.tracking || current.isPaused || inVehicleRef) return;
 
@@ -631,12 +637,20 @@ export default function RunScreen() {
           ...prev,
           steps: prev.steps + delta,
         }));
+      }, {
+        indoor,
+        activeSince: () => getRunSession().startedAtMs,
       });
+      if (version !== stepCounterVersion) {
+        stopCounter();
+        return;
+      }
+      stopStepCounterRef = stopCounter;
     } catch (error) {
       console.log("Start run pedometer error:", error);
     }
 
-    if (currentSource === "treadmill") return;
+    if (indoor || version !== stepCounterVersion) return;
 
     try {
       const current = await Location.getCurrentPositionAsync({

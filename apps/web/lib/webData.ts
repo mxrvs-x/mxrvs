@@ -3,7 +3,10 @@
 import { requestSessionCalories, workoutVolumeKg } from "../../mobile/lib/sessionEnergy";
 import type { ParsedManualCardioEntry } from "../../mobile/lib/manualCardio";
 import { supabase, supabaseConfigError } from "./supabase";
-import { saveFitnessBodyStats } from "../../mobile/lib/personalFitnessData";
+import { readLatestLoggedWeightKg, saveFitnessBodyStats } from "../../mobile/lib/personalFitnessData";
+import { toLocalDateKey } from "../../mobile/lib/dates";
+import { normalizeTracking, type SetTrackingConfig } from "../../mobile/lib/workoutSetTracking";
+import { updateTrackedWorkoutSet, updateWorkoutExerciseTracking, type SavedSetValues } from "../../mobile/lib/workoutSetData";
 import { weighInValues, WEIGH_IN_COLUMNS } from "../../mobile/lib/weighIn";
 import type {
   BodyWeightLog,
@@ -114,7 +117,7 @@ async function readAllRows<T>(
 function readAllExercises(userId: string) {
   return readAllRows((start, end) => supabase
     .from("exercises")
-    .select("id, name, muscle_group, is_compound")
+    .select("id, name, muscle_group, is_compound, tracking")
     .eq("user_id", userId)
     .order("muscle_group", { ascending: true })
     .order("name", { ascending: true })
@@ -145,7 +148,7 @@ export async function loadWebWorkouts() {
       .range(start, end)),
     readAllRows((start, end) => supabase
       .from("workout_sets")
-      .select("id, workout_id, exercise_id, set_number, reps, weight_kg, rest_seconds")
+      .select("id, workout_id, exercise_id, set_number, reps, weight_kg, rest_seconds, set_tracking")
       .eq("user_id", user.id)
       .order("created_at", { ascending: true })
       .order("id")
@@ -178,6 +181,7 @@ export async function loadWebWorkouts() {
         reps: Number(set.reps) || 0,
         weight_kg: Number(set.weight_kg) || 0,
         rest_seconds: Number(set.rest_seconds) || 0,
+        set_tracking: set.set_tracking,
       })),
   }));
 
@@ -201,7 +205,7 @@ export async function loadWebWorkoutDetails(workoutId: string) {
         .maybeSingle(),
       supabase
         .from("workout_sets")
-        .select("id, workout_id, exercise_id, set_number, reps, weight_kg, rest_seconds")
+        .select("id, workout_id, exercise_id, set_number, reps, weight_kg, rest_seconds, set_tracking")
         .eq("workout_id", workoutId)
         .eq("user_id", user.id)
         .order("exercise_id", { ascending: true })
@@ -252,6 +256,7 @@ export async function loadWebWorkoutDetails(workoutId: string) {
       reps: Number(set.reps) || 0,
       weight_kg: Number(set.weight_kg) || 0,
       rest_seconds: Number(set.rest_seconds) || 0,
+      set_tracking: set.set_tracking,
     })),
   } satisfies Workout;
 }
@@ -261,6 +266,7 @@ export async function saveWebExercise(form: {
   name: string;
   muscle_group: MuscleGroup;
   is_compound: boolean;
+  tracking?: SetTrackingConfig | null;
 }) {
   const user = await getWebUser();
   if (!user) return null;
@@ -271,6 +277,7 @@ export async function saveWebExercise(form: {
     muscle_group: form.muscle_group,
     movement_type: null,
     is_compound: form.is_compound,
+    tracking: normalizeTracking(form.tracking),
   };
 
   const query = form.id
@@ -279,11 +286,11 @@ export async function saveWebExercise(form: {
         .update(payload)
         .eq("id", form.id)
         .eq("user_id", user.id)
-        .select("id, name, muscle_group, is_compound")
+        .select("id, name, muscle_group, is_compound, tracking")
     : supabase
         .from("exercises")
         .insert(payload)
-        .select("id, name, muscle_group, is_compound");
+        .select("id, name, muscle_group, is_compound, tracking");
 
   const { data, error } = await query.single();
   if (error || !data) return null;
@@ -343,6 +350,7 @@ export async function saveWebWorkout(workout: Workout, userId: string, durationS
     reps: set.reps,
     weight_kg: set.weight_kg,
     rest_seconds: set.rest_seconds || null,
+    set_tracking: set.set_tracking ?? null,
   }));
 
   if (setRows.length > 0) {
@@ -360,6 +368,19 @@ export async function saveWebWorkout(workout: Workout, userId: string, durationS
     notes: data.notes || "",
     calories_burned: data.calories_burned,
   };
+}
+
+export function loadWebWorkoutBodyWeight(userId: string, signal: AbortSignal) {
+  return readLatestLoggedWeightKg(supabase, userId, toLocalDateKey(), signal);
+}
+
+export async function saveWebTrackedSet(workoutId: string, setId: string, values: SavedSetValues) {
+  const user = await getWebUser();
+  return user ? updateTrackedWorkoutSet(supabase, user.id, workoutId, setId, values) : false;
+}
+
+export function saveWebExerciseTracking(userId: string, exerciseId: string, tracking: SetTrackingConfig) {
+  return updateWorkoutExerciseTracking(supabase, userId, exerciseId, tracking);
 }
 
 export async function deleteWebWorkout(workoutId: string) {

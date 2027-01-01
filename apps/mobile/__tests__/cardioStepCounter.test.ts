@@ -9,6 +9,11 @@ jest.mock("@/lib/androidStepTracker", () => ({
 }));
 
 jest.mock("expo-sensors", () => ({
+  Accelerometer: {
+    addListener: jest.fn(),
+    isAvailableAsync: jest.fn(),
+    setUpdateInterval: jest.fn(),
+  },
   Pedometer: {
     isAvailableAsync: jest.fn(),
     watchStepCount: jest.fn(),
@@ -21,7 +26,7 @@ import {
   startNativeAndroidStepTracker,
 } from "../lib/androidStepTracker";
 import { startCardioStepCounter } from "../lib/cardioStepCounter";
-import { Pedometer } from "expo-sensors";
+import { Accelerometer, Pedometer } from "expo-sensors";
 
 const mockGetSnapshot = getNativeAndroidStepSnapshot as jest.Mock;
 const mockNativeAvailable = isNativeAndroidStepTrackerAvailable as jest.Mock;
@@ -102,7 +107,57 @@ describe("cardio step counter", () => {
 
     expect(onSteps.mock.calls).toEqual([[1], [1]]);
     expect(mockStartNative).not.toHaveBeenCalled();
+    expect(Accelerometer.addListener).not.toHaveBeenCalled();
     stop();
     expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts light treadmill steps without adding delayed pedometer steps twice", async () => {
+    mockPedometerAvailable.mockResolvedValue(true);
+    jest.mocked(Accelerometer.isAvailableAsync).mockResolvedValue(true);
+    type MotionListener = Parameters<typeof Accelerometer.addListener>[0];
+    let motion: MotionListener | undefined;
+    let hardware: ((result: { steps: number }) => void) | undefined;
+    const removeMotion = jest.fn();
+    const removeHardware = jest.fn();
+    jest.mocked(Accelerometer.addListener).mockImplementation((listener) => {
+      motion = listener;
+      return { remove: removeMotion };
+    });
+    mockWatchSteps.mockImplementation((listener) => {
+      hardware = listener;
+      return { remove: removeHardware };
+    });
+    let activeSince: number | null = 10;
+    const onSteps = jest.fn();
+    const stop = await startCardioStepCounter(onSteps, { indoor: true, activeSince: () => activeSince });
+    expect(Accelerometer.setUpdateInterval).toHaveBeenCalledWith(25);
+
+    function walk(from: number, seconds: number) {
+      for (let index = 0; index < seconds * 40; index++) {
+        const t = index / 40;
+        motion?.({ timestamp: from + t, x: 0, y: 0, z: 1 + 0.055 * Math.sin(2 * Math.PI * t / 0.8) });
+      }
+    }
+
+    hardware?.({ steps: 1 });
+    walk(0, 4);
+    expect(onSteps.mock.calls).toEqual([[3], [1], [1]]);
+    hardware?.({ steps: 6 });
+    expect(onSteps).toHaveBeenCalledTimes(3);
+
+    activeSince = null;
+    walk(4, 4);
+    hardware?.({ steps: 11 });
+    expect(onSteps).toHaveBeenCalledTimes(3);
+
+    activeSince = 20;
+    walk(8, 4);
+    expect(onSteps.mock.calls).toEqual([[3], [1], [1], [3], [1], [1]]);
+    stop();
+    expect(removeMotion).toHaveBeenCalledTimes(1);
+    expect(removeHardware).toHaveBeenCalledTimes(1);
+    walk(12, 4);
+    expect(onSteps).toHaveBeenCalledTimes(6);
   });
 });

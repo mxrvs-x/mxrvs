@@ -1,5 +1,6 @@
 import { mobileAssistantEndpoint } from "@/lib/assistantEndpoint";
-import { requestSessionCalories, workoutVolumeKg } from "@/lib/sessionEnergy";
+import { requestSessionCalories } from "@/lib/sessionEnergy";
+import { workoutVolumeKg, type SetTracking, type SetTrackingConfig } from "@/lib/workoutSetTracking";
 import { isOnline } from "@/lib/offlineCardio";
 import { getOfflineUserId, resolveOfflineUserId } from "@/lib/offlineUser";
 import { supabase } from "@/lib/supabase";
@@ -16,6 +17,7 @@ export type CachedExercise = {
   muscle_group: string | null;
   movement_type: WorkoutType | null;
   is_compound: boolean;
+  tracking?: SetTrackingConfig | null;
 };
 
 export type OfflineWorkoutSet = {
@@ -25,6 +27,7 @@ export type OfflineWorkoutSet = {
   reps: number;
   weight_kg: number;
   rest_seconds: number | null;
+  set_tracking?: SetTracking | null;
 };
 
 export type OfflineWorkout = {
@@ -136,9 +139,7 @@ export async function getCachedWorkoutExercises() {
 }
 
 export function mapOfflineWorkout(workout: OfflineWorkout) {
-  const totalVolume = workout.sets.reduce((sum, set) => {
-    return sum + Number(set.reps || 0) * Number(set.weight_kg || 0);
-  }, 0);
+  const totalVolume = workoutVolumeKg(workout.sets);
 
   return {
     id: workout.temp_id,
@@ -160,9 +161,7 @@ export function mapOfflineWorkout(workout: OfflineWorkout) {
 
 export function mapCachedWorkout(workout: any, sets: any[] = []) {
   const workoutSets = sets.filter((set) => set.workout_id === workout.id);
-  const totalVolume = workoutSets.reduce((sum, set) => {
-    return sum + Number(set.reps || 0) * Number(set.weight_kg || 0);
-  }, 0);
+  const totalVolume = workoutVolumeKg(workoutSets);
 
   return {
     ...workout,

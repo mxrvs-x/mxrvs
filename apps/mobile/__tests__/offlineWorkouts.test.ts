@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { calculateWorkoutSet, trackingDefaults } from "../lib/workoutSetTracking";
 
 jest.mock(
   "@react-native-async-storage/async-storage",
@@ -132,7 +133,10 @@ describe("offline workout synchronization", () => {
 
   it("uploads the session, estimate and all sets before clearing the queue", async () => {
     jest.mocked(requestSessionCalories).mockResolvedValueOnce(177);
+    const firstSet = workout().sets[0];
+    const tracked = calculateWorkoutSet({ reps: "8", weight: "60", left: "", right: "" }, trackingDefaults("simultaneous"));
     const pending = workout({
+      sets: [{ ...firstSet, ...tracked }],
       duration_seconds: 2687,
       recovery_energy: 4,
       recovery_sleep_quality: 3,

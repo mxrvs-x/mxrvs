@@ -17,6 +17,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Bar, Line } from "react-chartjs-2";
 import { useWebAccountId } from "@/lib/webAccount";
 import type { WeighInContext } from "../../../mobile/lib/weighIn";
+import { workoutVolumeKg, type SetTracking, type SetTrackingConfig } from "../../../mobile/lib/workoutSetTracking";
 import {
   WORKOUT_PLANS as sharedWorkoutPlans,
   type MuscleGroup,
@@ -47,6 +48,7 @@ export type Exercise = {
   name: string;
   muscle_group: MuscleGroup;
   is_compound: boolean;
+  tracking?: SetTrackingConfig | null;
 };
 
 export type WorkoutSet = {
@@ -57,6 +59,7 @@ export type WorkoutSet = {
   reps: number;
   weight_kg: number;
   rest_seconds: number;
+  set_tracking?: SetTracking | null;
 };
 
 export type RecoveryCheckIn = {
@@ -241,7 +244,7 @@ export function FormattedNotes({
 }
 
 export function totalVolume(workout: Workout) {
-  return workout.sets.reduce((sum, set) => sum + set.reps * set.weight_kg, 0);
+  return workoutVolumeKg(workout.sets);
 }
 
 export function useLocalState<T>(key: string, initialValue: T) {

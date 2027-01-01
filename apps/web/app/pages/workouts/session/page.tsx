@@ -13,7 +13,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   emptyExercises,
   emptyWorkouts,
@@ -35,7 +35,7 @@ import {
   type WorkoutType,
   WORKOUT_PLANS,
 } from "@/app/components/shared";
-import { loadWebWorkouts, saveWebWorkout, type SyncState } from "@/lib/webData";
+import { loadWebWorkoutBodyWeight, loadWebWorkouts, saveWebExerciseTracking, saveWebWorkout, type SyncState } from "@/lib/webData";
 import { useWebAccountId } from "@/lib/webAccount";
 import {
   clearStoredWorkoutSession,
@@ -45,6 +45,13 @@ import {
   type WorkoutClock,
 } from "@/lib/workoutSessionStore";
 import { sessionCaloriesLabel } from "../../../../../mobile/lib/sessionEnergy";
+import { useSetBodyWeight } from "../../../../../mobile/lib/useSetBodyWeight";
+import WorkoutTrackingFields from "@/app/components/WorkoutTrackingFields";
+import EditWorkoutSet from "@/app/components/EditWorkoutSet";
+import {
+  calculateWorkoutSet, convertSetEntry, describeWorkoutSet, formatTrainingNumber, normalizeTracking, setRepLabel,
+  setVolumeKg, setWeightLabel, workoutVolumeKg, type SetTrackingConfig,
+} from "../../../../../mobile/lib/workoutSetTracking";
 import { appAlert, appConfirm, appToast } from "@/lib/sweetAlert";
 
 const REST_OPTIONS = [30, 60, 90, 120, 180, 240, 300];
@@ -102,9 +109,15 @@ export default function WorkoutSessionPage() {
   const [sets, setSets] = useState<WorkoutSet[]>([]);
   const [notes, setNotes] = useState("");
   const [activeExercise, setActiveExercise] = useState<Exercise | null>(null);
+  const [trackingByExercise, setTrackingByExercise] = useState<Record<string, SetTrackingConfig>>({});
+  const [repInput, setRepInput] = useState({ reps: "8", left: "", right: "" });
+  const [setError, setSetError] = useState("");
+  const [editingSet, setEditingSet] = useState<WorkoutSet>();
+  const [savingTracking, setSavingTracking] = useState(false);
   const [exercisePickerOpen, setExercisePickerOpen] = useState(false);
   const [exerciseSearch, setExerciseSearch] = useState("");
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [restoredSession, setRestoredSession] = useState(false);
   const [recoveryVisible, setRecoveryVisible] = useState(false);
   const [recovery, setRecovery] = useState<RecoveryCheckIn>(() =>
@@ -113,6 +126,24 @@ export default function WorkoutSessionPage() {
   const timers = getWorkoutTimers(clock, paused, now);
   const elapsedSeconds = Math.floor(timers.elapsedSeconds);
   const restRemaining = Math.ceil(timers.restRemaining);
+  const restingForExercise = restRemaining > 0 && restExerciseId === activeExercise?.id;
+  const tracking = normalizeTracking(activeExercise && (trackingByExercise[activeExercise.id] ?? activeExercise.tracking));
+  const { weight: weightInput, loading: loadingBodyWeight, message: bodyWeightMessage, editWeight, resetWeight, fillBodyWeight } =
+    useSetBodyWeight("40", (signal) => loadWebWorkoutBodyWeight(userId, signal));
+
+  useEffect(() => {
+    resetWeight();
+    setRepInput({ reps: "8", left: "", right: "" });
+    setSetError("");
+  }, [activeExercise?.id, userId, restingForExercise, resetWeight]);
+
+  const entry = { ...repInput, weight: weightInput };
+  let setPreview;
+  try {
+    setPreview = calculateWorkoutSet(entry, tracking);
+  } catch {
+    setPreview = null;
+  }
 
   useEffect(() => {
     let active = true;
@@ -295,7 +326,7 @@ export default function WorkoutSessionPage() {
     );
   });
   const sessionVolume = sets.reduce(
-    (sum, set) => sum + set.reps * set.weight_kg,
+    (sum, set) => sum + setVolumeKg(set),
     0,
   );
 
@@ -395,23 +426,13 @@ export default function WorkoutSessionPage() {
 
   async function completeSet(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!activeExercise) return;
+    if (!activeExercise || loadingBodyWeight) return;
 
-    const form = new FormData(event.currentTarget);
-    const reps = Number(form.get("reps"));
-    const weight = Number(form.get("weight"));
-
-    if (
-      !Number.isFinite(reps) ||
-      reps <= 0 ||
-      !Number.isFinite(weight) ||
-      weight < 0
-    ) {
-      await appAlert(
-        "Invalid Set",
-        "Enter valid reps and weight before completing the set.",
-        "warning",
-      );
+    let calculated;
+    try {
+      calculated = calculateWorkoutSet(entry, tracking);
+    } catch (error) {
+      setSetError((error as Error).message);
       return;
     }
 
@@ -425,8 +446,7 @@ export default function WorkoutSessionPage() {
         exercise_id: activeExercise.id,
         exercise_name: activeExercise.name,
         set_number: setNumber,
-        reps,
-        weight_kg: weight,
+        ...calculated,
         rest_seconds: modalRestSeconds,
       },
     ]);
@@ -460,7 +480,7 @@ export default function WorkoutSessionPage() {
   }
 
   async function requestEndWorkout() {
-    if (saving) return;
+    if (savingRef.current) return;
 
     if (sets.length === 0) {
       await appAlert(
@@ -477,15 +497,46 @@ export default function WorkoutSessionPage() {
       confirmButtonText: "Save Workout",
     });
 
-    if (!confirmed) return;
+    if (!confirmed || savingRef.current) return;
 
     setRecovery(createRecoveryCheckIn(3));
     setRecoveryVisible(true);
   }
 
-  async function saveWorkout(recoveryCheckIn: RecoveryCheckIn) {
-    if (saving) return;
+  function clearActiveWorkout() {
+    clearStoredWorkoutSession(userId);
+    setStarted(false);
+    setPaused(false);
+    setClock(emptyWorkoutClock);
+    setRestExerciseId(null);
+    setSets([]);
+    setNotes("");
+    setActiveExercise(null);
+    setEditingSet(undefined);
+    setTrackingByExercise({});
+    setExercisePickerOpen(false);
+    setExerciseSearch("");
+    setRecoveryVisible(false);
+  }
 
+  async function requestDiscardWorkout() {
+    if (!started || savingRef.current) return;
+    const confirmed = await appConfirm({
+      title: "Discard session?",
+      text: "Your unsaved sets, notes, and workout time will be lost.",
+      confirmButtonText: "Discard session",
+      destructive: true,
+    });
+    if (!confirmed || savingRef.current) return;
+
+    clearActiveWorkout();
+    setSelectedExerciseIds(new Set());
+  }
+
+  async function saveWorkout(recoveryCheckIn: RecoveryCheckIn) {
+    if (!started || savingRef.current) return;
+
+    savingRef.current = true;
     setRecoveryVisible(false);
     setSaving(true);
 
@@ -500,10 +551,11 @@ export default function WorkoutSessionPage() {
       ...recoveryCheckIn,
       sets,
     };
-    const savedWorkout = await saveWebWorkout(workout, userId, elapsedAtSave);
+    const savedWorkout = await saveWebWorkout(workout, userId, elapsedAtSave).catch(() => null);
+    savingRef.current = false;
+    setSaving(false);
 
     if (!savedWorkout) {
-      setSaving(false);
       await appAlert(
         "Save Failed",
         "Could not save this workout to Supabase. Your active session is still preserved.",
@@ -513,14 +565,7 @@ export default function WorkoutSessionPage() {
     }
 
     setWorkouts((current) => [savedWorkout, ...current]);
-    setStarted(false);
-    setPaused(false);
-    setClock(emptyWorkoutClock);
-    setRestExerciseId(null);
-    setSets([]);
-    setNotes("");
-    clearStoredWorkoutSession(userId);
-    setSaving(false);
+    clearActiveWorkout();
     await appAlert("Workout saved", sessionCaloriesLabel(savedWorkout.calories_burned), "success");
   }
 
@@ -630,6 +675,10 @@ export default function WorkoutSessionPage() {
                 >
                   <Square size={16} aria-hidden="true" />
                   {saving ? "Saving..." : "End Workout"}
+                </button>
+                <button className="button ghost" disabled={saving} onClick={requestDiscardWorkout} type="button">
+                  <Trash2 size={16} aria-hidden="true" />
+                  Discard session
                 </button>
               </div>
             )}
@@ -812,9 +861,11 @@ export default function WorkoutSessionPage() {
                   <div>
                     <strong>{set.exercise_name}</strong>
                     <p className="muted">
-                      Set {set.set_number} - {set.reps} reps x {set.weight_kg} kg
+                      Set {set.set_number} · {describeWorkoutSet(set)}
                     </p>
                   </div>
+                  {set.set_tracking?.version === 1 && <button className="chip" type="button"
+                    aria-label={`Edit ${set.exercise_name} set ${set.set_number}`} onClick={() => setEditingSet(set)}>Edit</button>}
                   <button
                     className="icon-button danger"
                     onClick={() =>
@@ -906,7 +957,7 @@ export default function WorkoutSessionPage() {
           title={`Log ${activeExercise.name}`}
           onClose={() => setActiveExercise(null)}
         >
-          {restRemaining > 0 && restExerciseId === activeExercise.id ? (
+          {restingForExercise ? (
             <div className="stack">
               <div className="session-rest-display">
                 <strong>{formatDuration(restRemaining)}</strong>
@@ -927,13 +978,52 @@ export default function WorkoutSessionPage() {
               </button>
             </div>
           ) : (
-            <form className="stack" onSubmit={completeSet}>
-              <div className="grid two-col">
+            <form className="stack set-log-form" onSubmit={completeSet}>
+              <details>
+                <summary>{tracking.mode === "standard" ? "Set tracking" : "Per-side tracking"}</summary>
+                <WorkoutTrackingFields config={tracking} onChange={(config) => {
+                  const next = convertSetEntry(entry, tracking, config);
+                  if (next !== entry) {
+                    setRepInput({ reps: next.reps, left: next.left, right: next.right });
+                    editWeight(next.weight);
+                  }
+                  setTrackingByExercise((current) => ({ ...current, [activeExercise.id]: config }));
+                  setSetError("");
+                }} />
+                <button type="button" className="chip" disabled={savingTracking} onClick={async () => {
+                  setSavingTracking(true);
+                  try {
+                    if (!(await saveWebExerciseTracking(userId, activeExercise.id, tracking))) throw new Error();
+                    setExercises((current) => current.map((item) => item.id === activeExercise.id ? { ...item, tracking } : item));
+                    void appToast("Exercise defaults saved");
+                  } catch {
+                    setSetError("Could not save exercise defaults. You can still log this set.");
+                  } finally {
+                    setSavingTracking(false);
+                  }
+                }}>{savingTracking ? "Saving defaults…" : "Save as exercise defaults"}</button>
+              </details>
+              <div className="set-log-inputs">
+                {tracking.rep_input === "separate" ? (
+                  <div className="set-log-inputs">
+                    {(["left", "right"] as const).map((side) => (
+                      <div className="field" key={side}>
+                        <label htmlFor={side}>{side === "left" ? "Left reps" : "Right reps"}</label>
+                        <input id={side} className="input" type="number" min="0" required
+                          value={repInput[side]} onChange={(event) => {
+                            setRepInput({ ...repInput, [side]: event.target.value });
+                            setSetError("");
+                          }} />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
                 <div className="field">
-                  <label htmlFor="reps">Reps</label>
+                  <label htmlFor="reps">{setRepLabel(tracking)}</label>
                   <input
                     className="input"
-                    defaultValue="8"
+                    value={repInput.reps}
+                    onChange={(event) => { setRepInput({ ...repInput, reps: event.target.value }); setSetError(""); }}
                     id="reps"
                     min="1"
                     name="reps"
@@ -941,20 +1031,38 @@ export default function WorkoutSessionPage() {
                     type="number"
                   />
                 </div>
+                )}
                 <div className="field">
-                  <label htmlFor="weight">Weight kg</label>
+                  <label htmlFor="weight">{setWeightLabel(tracking)}</label>
                   <input
                     className="input"
-                    defaultValue="40"
+                    value={weightInput}
+                    onChange={(event) => { editWeight(event.target.value); setSetError(""); }}
                     id="weight"
                     min="0"
                     name="weight"
                     required
-                    step="0.5"
+                    step="any"
                     type="number"
                   />
                 </div>
               </div>
+              <div className="set-log-weight-tools">
+                <div className="row wrap">
+                  {tracking.dumbbells === 0 && <button className="chip" type="button" disabled={loadingBodyWeight} onClick={() => void fillBodyWeight()}>
+                    {loadingBodyWeight ? "Loading body weight…" : "Use body weight"}
+                  </button>}
+                  <button className="chip" type="button" aria-label="Clear weight"
+                    disabled={!weightInput && !loadingBodyWeight} onClick={() => editWeight("")}>
+                    Clear
+                  </button>
+                </div>
+                {bodyWeightMessage && <small className="muted" role="status">{bodyWeightMessage}</small>}
+              </div>
+              {setError && <p role="alert">{setError}</p>}
+              {tracking.mode !== "standard" && setPreview && (
+                <p className="muted">{describeWorkoutSet(setPreview)} · {formatTrainingNumber(workoutVolumeKg([setPreview]))} kg volume</p>
+              )}
 
               <div className="field">
                 <label>Rest after this set</label>
@@ -966,6 +1074,7 @@ export default function WorkoutSessionPage() {
                       }
                       key={seconds}
                       onClick={() => setModalRestSeconds(seconds)}
+                      aria-pressed={modalRestSeconds === seconds}
                       type="button"
                     >
                       {formatDuration(seconds)}
@@ -974,13 +1083,19 @@ export default function WorkoutSessionPage() {
                 </div>
               </div>
 
-              <button className="button primary" type="submit">
+              <button className="button primary" type="submit" disabled={loadingBodyWeight}>
                 Complete Set & Start Rest
               </button>
             </form>
           )}
         </Modal>
       ) : null}
+      {editingSet && <EditWorkoutSet key={editingSet.id} set={editingSet} close={() => setEditingSet(undefined)}
+        save={async (values) => {
+          setSets((current) => current.map((set) => set.id === editingSet.id ? { ...set, ...values, rest_seconds: set.rest_seconds } : set));
+          setEditingSet(undefined);
+          return true;
+        }} />}
     </div>
   );
 }

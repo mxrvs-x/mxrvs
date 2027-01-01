@@ -40,6 +40,17 @@ export async function readCurrentFitnessPhase(client: SupabaseClient, userId: st
   return data;
 }
 
+export async function readLatestLoggedWeightKg(
+  client: SupabaseClient, userId: string, date: string, signal: AbortSignal,
+) {
+  const { data, error } = await client.from("body_weight_logs").select("weight_kg")
+    .eq("user_id", userId).lte("date", date).gt("weight_kg", 0).lte("weight_kg", 500)
+    .order("date", { ascending: false }).order("logged_at", { ascending: false }).order("id", { ascending: false })
+    .limit(1).abortSignal(signal).maybeSingle();
+  if (error) throw error;
+  return validWeight(data?.weight_kg) ? data.weight_kg : null;
+}
+
 type BodyCompositionRow = { date: string; weight_kg: number | null; body_fat_percent: number | null };
 const BODY_COMPOSITION_DAYS = 30;
 

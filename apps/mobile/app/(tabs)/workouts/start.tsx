@@ -1,6 +1,7 @@
 import { sessionCaloriesLabel } from "@/lib/sessionEnergy";
 import { KeyboardFormInput as TextInput, KeyboardFormScrollView } from "@/components/KeyboardForm";
-import ExerciseSessionModal from "@/components/ExerciseSessionModal";
+import ExerciseSessionModal, { type CompletedSet } from "@/components/ExerciseSessionModal";
+import { describeWorkoutSet, workoutVolumeKg, type SetTracking, type SetTrackingConfig } from "@/lib/workoutSetTracking";
 import ThemedAlert from "@/components/ThemedAlert";
 import { toLocalDateKey } from "@/lib/dates";
 import { isOnline } from "@/lib/offlineCardio";
@@ -19,6 +20,7 @@ import {
   syncOfflineWorkout,
   syncOfflineWorkouts,
 } from "@/lib/offlineWorkouts";
+import { updateWorkoutExerciseTracking } from "@/lib/workoutSetData";
 import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/lib/theme";
 import {
@@ -60,6 +62,7 @@ type Exercise = {
   muscle_group: string | null;
   movement_type: WorkoutType | null;
   is_compound: boolean;
+  tracking?: SetTrackingConfig | null;
 };
 
 type Workout = {
@@ -79,6 +82,7 @@ type LocalSet = {
   reps: string;
   weight_kg: string;
   rest_seconds: string;
+  set_tracking?: SetTracking | null;
 };
 
 type WorkoutSession = {
@@ -271,6 +275,10 @@ export default function StartWorkoutScreen() {
     new Set(),
   );
   const [activeExercise, setActiveExercise] = useState<Exercise | null>(null);
+  const [editingSet, setEditingSet] = useState<LocalSet>();
+  const editingExercise = useMemo(() => editingSet
+    ? { id: editingSet.exercise_id, name: editingSet.exercise_name, tracking: editingSet.set_tracking }
+    : null, [editingSet]);
   const [modalVisible, setModalVisible] = useState(false);
   const [addExerciseVisible, setAddExerciseVisible] = useState(false);
   const [exerciseSearch, setExerciseSearch] = useState("");
@@ -320,11 +328,7 @@ export default function StartWorkoutScreen() {
     (exercise) => !selectedExerciseIds.has(exercise.id),
   ).length;
 
-  const totalVolume = session.sets.reduce((sum, set) => {
-    const reps = Number(set.reps) || 0;
-    const weight = Number(set.weight_kg) || 0;
-    return sum + reps * weight;
-  }, 0);
+  const totalVolume = workoutVolumeKg(session.sets);
 
   const showAlert = useCallback(({
     title,
@@ -578,14 +582,7 @@ export default function StartWorkoutScreen() {
     );
   }
 
-  function completeSetFromModal(set: {
-    exercise_id: string;
-    exercise_name: string;
-    set_number: number;
-    reps: string;
-    weight_kg: string;
-    rest_seconds: string;
-  }) {
+  function completeSetFromModal(set: CompletedSet) {
     const rest = Number(set.rest_seconds) || 90;
     const restEndsAtMs = Date.now() + rest * 1000;
 
@@ -603,6 +600,7 @@ export default function StartWorkoutScreen() {
           reps: set.reps,
           weight_kg: set.weight_kg,
           rest_seconds: set.rest_seconds,
+          set_tracking: set.set_tracking,
         },
       ],
       restExerciseId: set.exercise_id,
@@ -828,6 +826,7 @@ export default function StartWorkoutScreen() {
       reps: Number(set.reps),
       weight_kg: Number(set.weight_kg),
       rest_seconds: Number(set.rest_seconds) || null,
+      set_tracking: set.set_tracking,
     }));
 
     try {
@@ -861,6 +860,7 @@ export default function StartWorkoutScreen() {
   }
 
   function handleClosePress() {
+    if (savingRef.current) return;
     if (session.sessionStarted || session.isPaused) {
       setCloseAlertVisible(true);
       return;
@@ -871,9 +871,34 @@ export default function StartWorkoutScreen() {
 
   function confirmCloseSession() {
     setCloseAlertVisible(false);
-    setModalVisible(false);
-    resetWorkoutSession();
+    if (savingRef.current) return;
+    discardActiveWorkout();
     router.back();
+  }
+
+  function discardActiveWorkout() {
+    setModalVisible(false);
+    setActiveExercise(null);
+    setEditingSet(undefined);
+    setAddExerciseVisible(false);
+    setExerciseSearch("");
+    setRecoveryVisible(false);
+    setSelectedExerciseIds(new Set());
+    resetWorkoutSession();
+  }
+
+  function requestDiscardWorkout() {
+    if (savingRef.current || !getWorkoutSession().sessionStarted) return;
+    showAlert({
+      title: "Discard session?",
+      message: "Your unsaved sets, notes, and workout time will be lost.",
+      cancelText: "Keep workout",
+      confirmText: "Discard session",
+      danger: true,
+      onConfirm: () => {
+        if (!savingRef.current) discardActiveWorkout();
+      },
+    });
   }
 
   useFocusEffect(
@@ -1253,6 +1278,17 @@ export default function StartWorkoutScreen() {
           </View>
         )}
 
+        {session.sessionStarted && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={requestDiscardWorkout}
+            disabled={saving}
+            style={{ minHeight: 44, alignItems: "center", justifyContent: "center", marginTop: 6, opacity: saving ? 0.5 : 1 }}
+          >
+            <Text style={{ color: theme.colors.danger, fontWeight: "800" }}>Discard session</Text>
+          </Pressable>
+        )}
+
         <Text
           style={{
             fontSize: 18,
@@ -1349,12 +1385,7 @@ export default function StartWorkoutScreen() {
                     (set) => set.exercise_id === item.id,
                   );
 
-                  const volume = exerciseSets.reduce((sum, set) => {
-                    return (
-                      sum +
-                      (Number(set.reps) || 0) * (Number(set.weight_kg) || 0)
-                    );
-                  }, 0);
+                  const volume = workoutVolumeKg(exerciseSets);
 
                   const isSelected = selectedExerciseIds.has(item.id);
                   const isDisabledByRest =
@@ -1574,11 +1605,16 @@ export default function StartWorkoutScreen() {
                         marginTop: 4,
                       }}
                     >
-                      Set {set.set_number} • {set.reps} reps × {set.weight_kg}{" "}
-                      kg
+                      Set {set.set_number} · {describeWorkoutSet(set)}
                     </Text>
                   </View>
 
+                  {set.set_tracking?.version === 1 && (
+                    <Pressable accessibilityRole="button" accessibilityLabel={`Edit ${set.exercise_name} set ${set.set_number}`}
+                      onPress={() => setEditingSet(set)} style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 8 }}>
+                      <Text style={{ color: theme.colors.primary, fontWeight: "700" }}>Edit</Text>
+                    </Pressable>
+                  )}
                   <Pressable onPress={() => removeSet(set.local_id)}>
                     <Text
                       style={{
@@ -1944,8 +1980,28 @@ export default function StartWorkoutScreen() {
         nextSetNumber={activeExercise ? getNextSetNumber(activeExercise.id) : 1}
         onClose={() => setModalVisible(false)}
         onCompleteSet={completeSetFromModal}
+        onSaveTracking={async (tracking) => {
+          const { data: { session: auth } } = await supabase.auth.getSession();
+          if (!auth || !activeExercise) return false;
+          if (!(await updateWorkoutExerciseTracking(supabase, auth.user.id, activeExercise.id, tracking))) return false;
+          setExercises((current) => current.map((item) => item.id === activeExercise.id ? { ...item, tracking } : item));
+          const cached = await getCachedWorkoutExercises();
+          await cacheWorkoutExercises(cached.map((item) => item.id === activeExercise.id ? { ...item, tracking } : item)).catch(() => {});
+          return true;
+        }}
         onSkipRest={finishRest}
       />
+      {editingSet && (
+        <ExerciseSessionModal visible exercise={editingExercise} initialSet={editingSet}
+          startingSetNumber={editingSet.set_number} nextSetNumber={editingSet.set_number}
+          isResting={false} restRemaining={0} onClose={() => setEditingSet(undefined)} onSkipRest={() => undefined}
+          onCompleteSet={(updated) => {
+            setWorkoutSession((current) => ({
+              ...current, sets: current.sets.map((set) => set.local_id === editingSet.local_id ? { ...set, ...updated } : set),
+            }));
+            setEditingSet(undefined);
+          }} />
+      )}
 
       <ThemedAlert
         visible={alertOpen}

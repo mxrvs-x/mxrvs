@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { describeTrackingConvention, workoutSetDetails } from "../../../../../mobile/lib/workoutSetTracking";
 import { Play, Settings } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import ReportTabs from "@/app/components/ReportTabs";
@@ -79,7 +80,7 @@ export default function WorkoutHistoryPage() {
     workouts.forEach((workout) => {
       workout.sets.forEach((set) => {
         if (Number(set.reps) <= 0) return;
-        const key = set.exercise_name.trim().toLowerCase() || set.exercise_id;
+        const key = `${set.exercise_name.trim().toLowerCase() || set.exercise_id}|${workoutSetDetails(set).comparison}`;
         grouped.set(key, [...(grouped.get(key) || []), set]);
       });
     });
@@ -87,8 +88,13 @@ export default function WorkoutHistoryPage() {
     return Array.from(grouped.entries())
       .map(([key, sets]) => ({
         key,
-        name: sets[0]?.exercise_name || "Exercise",
-        ...getStrengthPersonalRecords(sets),
+        name: `${sets[0].exercise_name} · ${describeTrackingConvention(sets[0])}`,
+        perDumbbell: workoutSetDetails(sets[0]).dumbbellKg !== null,
+        perSide: workoutSetDetails(sets[0]).left !== null,
+        ...getStrengthPersonalRecords(sets.map((set) => {
+          const details = workoutSetDetails(set);
+          return { ...set, weight_kg: details.comparisonWeight, reps: details.comparisonReps };
+        })),
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [workouts]);
@@ -162,7 +168,7 @@ export default function WorkoutHistoryPage() {
                     value={
                       selectedExerciseRecord.weight
                         ? Number(selectedExerciseRecord.weight.weight_kg) > 0
-                          ? `${selectedExerciseRecord.weight.weight_kg} kg`
+                          ? `${selectedExerciseRecord.weight.weight_kg} kg${selectedExerciseRecord.perDumbbell ? " per dumbbell" : ""}`
                           : `${selectedExerciseRecord.weight.reps} reps`
                         : "--"
                     }
@@ -170,7 +176,7 @@ export default function WorkoutHistoryPage() {
                   <MiniStat
                     label={
                       Number(selectedExerciseRecord.weight?.weight_kg) > 0
-                        ? "Reps at PR"
+                        ? selectedExerciseRecord.perSide ? "Reps per side at PR" : "Reps at PR"
                         : "Exercise"
                     }
                     value={

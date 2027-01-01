@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { describeTrackingConvention, workoutSetDetails, type TrackedSet } from "../../mobile/lib/workoutSetTracking";
 import { ACTIVITY_LEVELS, type FitnessPhase } from "../../mobile/lib/fitnessPhases";
 import { BMR_EQUATION, estimateTdee } from "../../mobile/lib/personalFitness";
 import { readFitnessActivity, readObservedMaintenance, readPersonalFitness } from "../../mobile/lib/personalFitnessData";
@@ -15,14 +16,14 @@ const datasets = {
   workouts: {
     table: "workouts", date: "workout_date", typeColumn: "workout_type",
     types: workoutSplits,
-    columns: "workout_date,workout_type,duration_minutes,calories_burned,recovery_energy,recovery_sleep_quality,recovery_soreness,recovery_motivation,recovery_stress,workout_sets(set_number,reps,weight_kg,exercises(name))",
+    columns: "workout_date,workout_type,duration_minutes,calories_burned,recovery_energy,recovery_sleep_quality,recovery_soreness,recovery_motivation,recovery_stress,workout_sets(set_number,reps,weight_kg,set_tracking,exercises(name))",
     metrics: ["duration_minutes", "calories_burned", "recovery_energy", "recovery_sleep_quality", "recovery_soreness", "recovery_motivation", "recovery_stress"],
     order: ["created_at", "id"],
   },
   exercise: {
     table: "workout_sets", date: "workouts.workout_date", typeColumn: "workouts.workout_type",
     types: workoutSplits,
-    columns: "set_number,reps,weight_kg,workouts!inner(workout_date,workout_type),exercises!inner(name)",
+    columns: "workout_id,exercise_id,set_number,reps,weight_kg,set_tracking,workouts!inner(workout_date,workout_type),exercises!inner(name)",
     metrics: ["weight_kg", "reps"],
     order: ["created_at", "id"],
   },
@@ -164,7 +165,29 @@ function parseQuery(value: unknown): RecordQuery | null {
 
 type Row = Record<string, unknown>;
 
+function describeSetRow(row: Row) {
+  const set = row as TrackedSet;
+  const details = workoutSetDetails(set);
+  return {
+    ...row,
+    calculation_version: set.set_tracking?.version ?? null,
+    tracking_convention: describeTrackingConvention(set),
+    comparison_group: details.comparison,
+    comparison_weight_kg: details.comparisonWeight,
+    comparison_reps: details.comparisonReps,
+    volume_kg: typeof row.weight_kg === "number" && typeof row.reps === "number" ? details.volumeKg : null,
+    ...(set.set_tracking && {
+      combined_external_load_kg: details.combinedKg,
+      weight_per_dumbbell_kg: details.dumbbellKg,
+      left_reps: details.left,
+      right_reps: details.right,
+      reps_per_side: details.left === details.right ? details.left : null,
+    }),
+  };
+}
+
 function compactRows(dataset: Dataset, rows: Row[]): Row[] {
+  if (dataset === "exercise") return rows.map(describeSetRow);
   if (dataset === "sleep") return rows.map((row) => {
     const entry = row as SleepEntry;
     const summary = summarizeSleep(entry);
@@ -176,10 +199,13 @@ function compactRows(dataset: Dataset, rows: Row[]): Row[] {
   });
   if (dataset === "workouts") return rows.map(({ workout_sets, ...row }) => {
     const sets = Array.isArray(workout_sets) ? workout_sets : [];
+    const shown = sets.slice(0, MAX_SETS_PER_WORKOUT).map(describeSetRow);
     return {
       ...row,
-      sets: sets.slice(0, MAX_SETS_PER_WORKOUT),
+      sets: shown,
       sets_truncated: sets.length > MAX_SETS_PER_WORKOUT,
+      volume_kg: sets.length <= MAX_SETS_PER_WORKOUT && shown.every((set) => set.volume_kg !== null)
+        ? shown.reduce((total, set) => total + (set.volume_kg ?? 0), 0) : null,
     };
   });
   return rows;
@@ -226,11 +252,23 @@ function summarizeMetrics(rows: Row[], metrics: readonly string[]) {
 }
 
 function summarizeSetLoads(rows: Row[]) {
-  const loads = rows.map(({ weight_kg: load, reps }) => ({
+  const loads = rows.map(({ comparison_weight_kg: load, volume_kg }) => ({
     loaded_weight_kg: typeof load === "number" && load > 0 ? load : null,
-    volume_kg: typeof load === "number" && typeof reps === "number" ? load * reps : null,
+    volume_kg,
   }));
   return summarizeMetrics(loads, ["loaded_weight_kg", "volume_kg"]);
+}
+
+function groupComparableSets(rows: Row[]) {
+  const groups = new Map<string, Row[]>();
+  for (const row of rows) {
+    const exercise = row.exercises as { name?: string } | null;
+    const key = [exercise?.name, row.comparison_group].join(" · ");
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  return groups;
 }
 
 function dailyCoverage(dataset: Dataset, rows: Row[], input: RecordQuery, complete: boolean) {
@@ -256,7 +294,7 @@ function dailyCoverage(dataset: Dataset, rows: Row[], input: RecordQuery, comple
 
 async function loadRecords(client: SupabaseClient, userId: string, input: RecordQuery) {
   const config = datasets[input.dataset];
-  const databaseRanked = Boolean(input.highest && input.dataset !== "sleep");
+  const databaseRanked = Boolean(input.highest && input.dataset !== "sleep" && input.dataset !== "exercise");
   const limit = databaseRanked ? MAX_DETAILS : MAX_ROWS;
   let query = client.from(config.table).select(config.columns, { count: "exact" }).eq("user_id", userId);
   if (input.dataset === "sleep") query = query.eq("is_primary_night_log", true);
@@ -280,9 +318,6 @@ async function loadRecords(client: SupabaseClient, userId: string, input: Record
   }
   if (input.highest && databaseRanked) {
     query = query.order(input.highest, { ascending: false, nullsFirst: false });
-    if (input.dataset === "exercise" && input.highest === "weight_kg") {
-      query = query.order("reps", { ascending: false, nullsFirst: false });
-    }
   }
   const dateOrder = input.dataset === "exercise" ? "workouts(workout_date)" : config.date;
   query = query.order(dateOrder, { ascending: false, nullsFirst: false });
@@ -297,10 +332,16 @@ async function loadRecords(client: SupabaseClient, userId: string, input: Record
     ? rows.filter((row, index) => index === 0 || row.date !== rows[index - 1].date)
     : rows;
   const metric = input.highest;
-  const ranked = metric && !databaseRanked
-    ? rows.filter((row) => typeof row[metric] === "number")
-      .sort((a, b) => Number(b[metric]) - Number(a[metric]))
-    : dailyRows;
+  const groups = input.dataset === "exercise" ? groupComparableSets(rows) : undefined;
+  const ranked = metric && groups
+    ? Array.from(groups.values(), (group) => [...group].sort((a, b) => {
+      const reps = Number(b.comparison_reps) - Number(a.comparison_reps);
+      const load = Number(b.comparison_weight_kg) - Number(a.comparison_weight_kg);
+      return metric === "reps" ? reps || load : load || reps;
+    })[0])
+    : metric && !databaseRanked
+      ? rows.filter((row) => typeof row[metric] === "number").sort((a, b) => Number(b[metric]) - Number(a[metric]))
+      : dailyRows;
   const details = ranked.slice(0, input.dataset === "workouts" ? 5 : MAX_DETAILS);
   return {
     query: input,
@@ -315,10 +356,14 @@ async function loadRecords(client: SupabaseClient, userId: string, input: Record
         return [key, { yes, no, unknown: dailyRows.length - yes - no }];
       }),
     ) : undefined,
-    summary: input.highest ? undefined : {
-      ...summarizeMetrics(dailyRows, config.metrics),
-      ...(input.dataset === "exercise" ? summarizeSetLoads(rows) : {}),
-    },
+    summaryByConvention: groups && !input.highest ? Object.fromEntries(
+      [...groups].map(([key, group]) => [key, { sets: group.length, ...summarizeSetLoads(group) }]),
+    ) : undefined,
+    summary: input.highest ? undefined : groups
+      ? groups.size === 1 && rows.every((row) => row.calculation_version === null)
+        ? { ...summarizeMetrics(dailyRows, config.metrics), ...summarizeSetLoads(rows) }
+        : summarizeMetrics(dailyRows, ["volume_kg"])
+      : summarizeMetrics(dailyRows, config.metrics),
     detailRowsShown: details.length,
     rows: input.dataset === "sleep" ? details.map(localizeSleepDetails) : details,
   };

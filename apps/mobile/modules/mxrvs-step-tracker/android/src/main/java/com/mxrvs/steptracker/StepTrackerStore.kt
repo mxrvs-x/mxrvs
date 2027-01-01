@@ -13,6 +13,10 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 internal object StepTrackerStore {
+  @Volatile
+  var ownerRevision = 0
+    private set
+
   private const val PREFS = "mxrvs_native_step_tracker"
   private const val KEY_ENABLED = "tracking_enabled"
   private const val KEY_DATE = "activity_date"
@@ -91,6 +95,7 @@ internal object StepTrackerStore {
       .remove(KEY_WEIGHT_KG)
       .remove(KEY_HEIGHT_CM)
       .commit()
+    ownerRevision++
   }
 
   @Synchronized

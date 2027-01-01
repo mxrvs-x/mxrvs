@@ -1,6 +1,7 @@
 import { isOnline } from "@/lib/offlineCardio";
 import { toLocalDateKey } from "@/lib/dates";
 import { resolveOfflineUserId } from "@/lib/offlineUser";
+import { workoutVolumeKg, type SetTracking } from "@/lib/workoutSetTracking";
 import {
   cacheWorkoutSets,
   cacheWorkouts,
@@ -46,6 +47,7 @@ type WorkoutSet = {
   workout_id: string;
   reps: number;
   weight_kg: number;
+  set_tracking?: SetTracking | null;
 };
 
 function getTodayDateString() {
@@ -150,7 +152,7 @@ export default function WorkoutIndexScreen() {
     if (workoutIds.length > 0) {
       const { data: workoutSets } = await supabase
         .from("workout_sets")
-        .select("workout_id, reps, weight_kg")
+        .select("workout_id, reps, weight_kg, set_tracking")
         .in("workout_id", workoutIds);
 
       setRows = (workoutSets || []) as WorkoutSet[];
@@ -163,9 +165,7 @@ export default function WorkoutIndexScreen() {
         (set) => set.workout_id === workout.id,
       );
 
-      const totalVolume = workoutSets.reduce((sum, set) => {
-        return sum + (Number(set.reps) || 0) * (Number(set.weight_kg) || 0);
-      }, 0);
+      const totalVolume = workoutVolumeKg(workoutSets);
 
       return {
         ...workout,

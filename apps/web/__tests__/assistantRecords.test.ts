@@ -44,8 +44,8 @@ it("ranks weight before reps and scopes exercise sets and joined dates correctly
   expect(url.searchParams.get("user_id")).toBe(`eq.${owner}`);
   expect(url.searchParams.get("workouts.workout_date")).toBe("gte.2026-11-01");
   expect(url.searchParams.get("exercises.name")).toBe("ilike.%bench%press%");
-  expect(url.searchParams.get("order")).toMatch(/^weight_kg\.desc\.nullslast,reps\.desc\.nullslast,workouts\(workout_date\)\.desc/);
-  expect(result).toMatchObject([{ matched: 21, complete: true, rows: [{ weight_kg: 65, reps: 5 }] }]);
+  expect(url.searchParams.get("order")).toMatch(/^workouts\(workout_date\)\.desc/);
+  expect(result).toMatchObject([{ matched: 21, complete: false, rows: [{ weight_kg: 65, reps: 5 }] }]);
 });
 
 it("uses the app sleep calculation and rejects unlisted query fields used as metrics", async () => {
@@ -77,6 +77,34 @@ it("uses the app sleep calculation and rejects unlisted query fields used as met
   expect(new URL(String(fetchRecords.mock.calls[0][0])).searchParams.getAll("log_date"))
     .toEqual(["gte.2026-11-25", "lte.2026-11-25"]);
   expect(JSON.stringify(result)).not.toContain("+00:00");
+});
+
+it("keeps legacy and per-side progress separate and exposes normalized load, reps, and volume", async () => {
+  const tracking = { version: 1, mode: "unilateral", dumbbells: 2, load_rule: "working_dumbbell",
+    weight_input: "combined", rep_input: "separate" };
+  const exercises = { name: "Dumbbell curls" };
+  const { client } = database([
+    { reps: 24, weight_kg: 26, set_tracking: null, exercises },
+    { reps: 19, weight_kg: 13, set_tracking: { ...tracking, left_reps: 10, right_reps: 9 }, exercises },
+    { reps: 16, weight_kg: 14, set_tracking: { ...tracking, left_reps: 8, right_reps: 8 }, exercises },
+  ]);
+  const [summary, ranked] = await retrieveFitnessRecords(client, owner, JSON.stringify({
+    queries: [{ dataset: "exercise" }, { dataset: "exercise", highest: "weight_kg" }],
+  })) as unknown[];
+  expect(summary).toMatchObject({
+    summary: { volume_kg: { sum: 1095 } },
+    summaryByConvention: {
+      "Dumbbell curls · legacy": { sets: 1 },
+      "Dumbbell curls · unilateral:2:working_dumbbell": { sets: 2, loaded_weight_kg: { average: 13.5 } },
+    },
+    rows: expect.arrayContaining([
+      expect.objectContaining({ weight_per_dumbbell_kg: 13, combined_external_load_kg: 26, left_reps: 10, right_reps: 9, volume_kg: 247 }),
+    ]),
+  });
+  expect(ranked).toMatchObject({ complete: true, rows: [
+    { calculation_version: null, comparison_weight_kg: 26 },
+    { calculation_version: 1, comparison_weight_kg: 14, comparison_reps: 8 },
+  ] });
 });
 
 it("uses the timezone of each sleep log and keeps duration across a daylight saving change", async () => {

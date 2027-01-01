@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { validWeight } from "./personalFitness";
+import { readLatestLoggedWeightKg } from "./personalFitnessData";
 
 export type SessionEnergyInput = { date: string; durationSeconds: number } & (
   | { kind: "workout"; volumeKg: number }
@@ -19,9 +20,7 @@ export function isSessionEnergyInput(value: unknown): value is SessionEnergyInpu
     && typeof input.distanceKm === "number" && Number.isFinite(input.distanceKm) && input.distanceKm > 0;
 }
 
-export function workoutVolumeKg(sets: readonly { reps: number; weight_kg: number }[]) {
-  return sets.reduce((sum, set) => sum + Math.max(0, set.reps) * Math.max(0, set.weight_kg), 0);
-}
+export { workoutVolumeKg } from "./workoutSetTracking";
 
 // Adult Compendium categories are population averages. Lifting volume per
 // minute provides a bounded intensity adjustment for a session including rests.
@@ -48,12 +47,7 @@ export async function estimateSessionCalories(
   client: SupabaseClient, userId: string, input: SessionEnergyInput, signal: AbortSignal,
 ) {
   if (!isSessionEnergyInput(input)) return null;
-  const { data, error } = await client.from("body_weight_logs").select("weight_kg")
-    .eq("user_id", userId).lte("date", input.date).gt("weight_kg", 0).lte("weight_kg", 500)
-    .order("date", { ascending: false }).order("logged_at", { ascending: false }).order("id", { ascending: false })
-    .limit(1).abortSignal(signal).maybeSingle();
-  if (error) throw error;
-  return calculateSessionCalories(input, data?.weight_kg ?? null);
+  return calculateSessionCalories(input, await readLatestLoggedWeightKg(client, userId, input.date, signal));
 }
 
 async function withEstimateTimeout<T>(milliseconds: number, run: (signal: AbortSignal) => Promise<T>) {

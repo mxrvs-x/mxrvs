@@ -613,6 +613,39 @@ html:has(:is(.fitness-phase-dialog, .personal-information-dialog)[open]) {
   padding-bottom: 2px;
 }
 
+.set-log-inputs {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.set-log-form details > .grid {
+  margin-block: 10px;
+}
+
+.set-log-weight-tools {
+  display: grid;
+  gap: 6px;
+  justify-items: end;
+  text-align: right;
+}
+
+.set-log-weight-tools > .row {
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.set-log-form .rest-picker {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  overflow: visible;
+  padding-bottom: 0;
+}
+
+.set-log-form .rest-picker .chip {
+  padding-inline: 4px;
+}
+
 .session-scroll {
   max-height: 430px;
   min-height: 0;

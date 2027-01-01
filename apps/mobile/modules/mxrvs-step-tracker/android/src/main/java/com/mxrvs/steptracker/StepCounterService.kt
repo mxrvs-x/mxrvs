@@ -17,10 +17,15 @@ import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import kotlin.math.sqrt
 
 class StepCounterService : Service(), SensorEventListener {
   private lateinit var sensorManager: SensorManager
   private var stepSensor: Sensor? = null
+  private var motionSensor: Sensor? = null
+  private val detector = LightStepDetector()
+  private lateinit var lightSteps: DailyLightSteps
+  private var ownerRevision = StepTrackerStore.ownerRevision
 
   override fun onCreate() {
     super.onCreate()
@@ -28,11 +33,13 @@ class StepCounterService : Service(), SensorEventListener {
     stepSensor =
       sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
         ?: sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+    motionSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    lightSteps = DailyLightSteps(stepSensor != null)
     createNotificationChannel()
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    if (!hasActivityPermission(this) || stepSensor == null) {
+    if (!hasActivityPermission(this) || (stepSensor == null && motionSensor == null)) {
       stopSelf()
       return START_NOT_STICKY
     }
@@ -40,21 +47,27 @@ class StepCounterService : Service(), SensorEventListener {
     StepTrackerStore.setEnabled(this, true)
     startInForeground()
     VehicleActivityTracker.register(this)
-    sensorManager.registerListener(
-      this,
-      stepSensor,
-      SensorManager.SENSOR_DELAY_NORMAL,
-      SENSOR_BATCH_LATENCY_US
-    )
+    stepSensor?.let {
+      sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, SENSOR_BATCH_LATENCY_US)
+    }
+    motionSensor?.let {
+      sensorManager.registerListener(this, it, MOTION_SAMPLE_PERIOD_US, SENSOR_BATCH_LATENCY_US)
+    }
     ActivityWidgetProvider.updateAll(this)
     return START_STICKY
   }
 
   override fun onSensorChanged(event: SensorEvent) {
-    val elapsedSinceEventMs =
-      ((SystemClock.elapsedRealtimeNanos() - event.timestamp) / 1_000_000L)
-        .coerceAtLeast(0L)
-    val eventWallTimeMs = System.currentTimeMillis() - elapsedSinceEventMs
+    val currentRevision = StepTrackerStore.ownerRevision
+    if (ownerRevision != currentRevision) {
+      detector.reset()
+      lightSteps.reset()
+      ownerRevision = currentRevision
+    }
+    val sensorTimeMs = event.timestamp / 1_000_000L
+    val elapsedMs = SystemClock.elapsedRealtime()
+    val now = System.currentTimeMillis()
+    val eventWallTimeMs = now - (elapsedMs - sensorTimeMs).coerceAtLeast(0)
     val delta =
       when (event.sensor.type) {
         Sensor.TYPE_STEP_COUNTER ->
@@ -69,12 +82,29 @@ class StepCounterService : Service(), SensorEventListener {
             event.values[0].toInt().coerceAtLeast(1),
             eventWallTimeMs
           )
+        Sensor.TYPE_ACCELEROMETER -> {
+          val (x, y, z) = event.values
+          val magnitudeG = sqrt((x * x + y * y + z * z).toDouble()) / SensorManager.GRAVITY_EARTH
+          val candidates = detector.sample(magnitudeG, sensorTimeMs)
+          if (candidates.isNotEmpty()) {
+            if (StepTrackerStore.isInVehicle(this)) detector.reset()
+            else candidates.forEach(lightSteps::addMotion)
+          }
+          0
+        }
         else -> 0
       }
-    if (delta <= 0) return
+    if (delta > 0 && motionSensor != null) lightSteps.addHardware(delta, sensorTimeMs)
+    var added = delta
+    // Use sensor time for the watermark so another sensor's batched samples
+    // can still match motion detections from the same interval.
+    lightSteps.flush(sensorTimeMs) { timeMs ->
+      val wallTimeMs = now - (elapsedMs - timeMs).coerceAtLeast(0)
+      added += StepTrackerStore.recordDetectedSteps(this, 1, wallTimeMs)
+    }
+    if (added <= 0) return
 
     val steps = StepTrackerStore.getSteps(this)
-    val now = System.currentTimeMillis()
     if (StepTrackerStore.shouldRefreshWidget(this, steps, now)) {
       ActivityWidgetProvider.updateAll(this)
     }
@@ -156,6 +186,7 @@ class StepCounterService : Service(), SensorEventListener {
     // Keep active cardio feedback responsive while still allowing the hardware
     // pedometer to batch events briefly for power efficiency.
     private const val SENSOR_BATCH_LATENCY_US = 1_000_000
+    private const val MOTION_SAMPLE_PERIOD_US = 40_000
 
     fun hasActivityPermission(context: Context): Boolean =
       Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
@@ -167,7 +198,8 @@ class StepCounterService : Service(), SensorEventListener {
     fun isSensorAvailable(context: Context): Boolean {
       val manager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
       return manager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null ||
-        manager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR) != null
+        manager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR) != null ||
+        manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null
     }
 
     fun start(context: Context) {
