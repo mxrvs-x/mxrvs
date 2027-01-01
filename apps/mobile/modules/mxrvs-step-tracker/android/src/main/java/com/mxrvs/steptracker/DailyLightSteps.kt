@@ -67,9 +67,36 @@ internal class LightStepDetector {
   }
 }
 
-// Hardware already contributes to the daily total. Only emit motion detections
-// that survive the batching window without a corresponding hardware count.
-internal class DailyLightSteps(private val hardwareAvailable: Boolean) {
+internal const val LIGHT_STEP_CONFIRMATION_MS = 20_000L
+
+// Use the first activity reading after the motion so a stale walking reading
+// cannot keep counting movement after the user sits down.
+internal class LightStepActivityEvidence {
+  private data class Sample(val timeMs: Long, val walking: Boolean)
+  private val samples = ArrayDeque<Sample>()
+
+  @Synchronized
+  fun record(timeMs: Long, walking: Boolean) {
+    if (samples.peekLast()?.let { timeMs <= it.timeMs } == true) return
+    samples.addLast(Sample(timeMs, walking))
+    while (timeMs - samples.first.timeMs > LIGHT_STEP_CONFIRMATION_MS * 3) samples.removeFirst()
+  }
+
+  @Synchronized
+  fun confirmsWalking(timeMs: Long): Boolean =
+    samples.firstOrNull { it.timeMs >= timeMs }?.let {
+      it.walking && it.timeMs - timeMs <= LIGHT_STEP_CONFIRMATION_MS
+    } ?: false
+
+  @Synchronized
+  fun reset() {
+    samples.clear()
+  }
+}
+
+// Hardware already contributes to the daily total. Only emit unmatched motion
+// detections after allowing time for a hardware batch and an activity reading.
+internal class DailyLightSteps {
   private data class HardwareBatch(val timeMs: Long, var steps: Int)
 
   private val motionSteps = ArrayDeque<Long>()
@@ -103,8 +130,7 @@ internal class DailyLightSteps(private val hardwareAvailable: Boolean) {
   }
 
   fun flush(nowMs: Long, addStep: (Long) -> Unit) {
-    val delay = if (hardwareAvailable) BATCH_WINDOW_MS else 0
-    while (motionSteps.isNotEmpty() && nowMs - motionSteps.first >= delay) {
+    while (motionSteps.isNotEmpty() && nowMs - motionSteps.first >= LIGHT_STEP_CONFIRMATION_MS) {
       addStep(motionSteps.removeFirst())
     }
     while (hardware.isNotEmpty() && nowMs - hardware.first.timeMs > BATCH_WINDOW_MS) {
